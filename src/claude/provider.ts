@@ -111,14 +111,34 @@ export async function claudeQuery(options: QueryOptions): Promise<QueryResult> {
   let settled = false;
 
   const QUERY_TIMEOUT_MS = 60 * 60 * 1000;
+  const SILENCE_TIMEOUT_MS = 3 * 60 * 1000; // 3 min silence → kill and return partial
 
   return new Promise<QueryResult>((resolve) => {
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+
     const finish = (result: QueryResult) => {
       if (settled) return;
       settled = true;
+      if (silenceTimer) clearTimeout(silenceTimer);
       cleanupTempFiles(tempImagePaths);
       resolve(result);
     };
+
+    // Reset silence timer on each stdout line — process is still alive
+    const resetSilenceTimer = () => {
+      if (silenceTimer) clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => {
+        logger.warn('Claude CLI stream silence timeout, killing process');
+        child!.kill('SIGTERM');
+        const partialText = textParts.join('\n').trim();
+        finish({
+          text: partialText || '(DeepSeek 输出超时，未收到完整回复)',
+          sessionId,
+          error: partialText ? undefined : 'Stream silence timeout after 3 minutes',
+        });
+      }, SILENCE_TIMEOUT_MS);
+    };
+    resetSilenceTimer(); // start the first timer
 
     try {
       child = spawn('claude', args, {
@@ -170,6 +190,7 @@ export async function claudeQuery(options: QueryOptions): Promise<QueryResult> {
 
     const rl = createInterface({ input: child.stdout! });
     rl.on('line', (line: string) => {
+      resetSilenceTimer(); // any stdout line means the process is still alive
       if (!line.trim()) return;
       let obj: any;
       try {

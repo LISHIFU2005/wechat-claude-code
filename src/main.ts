@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { join, basename } from 'node:path';
-import { unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { unlinkSync, writeFileSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 import { WeChatApi } from './wechat/api.js';
@@ -11,6 +11,7 @@ import { startQrLogin, waitForQrScan } from './wechat/login.js';
 import { createMonitor, type MonitorCallbacks } from './wechat/monitor.js';
 import { createSender } from './wechat/send.js';
 import { downloadImage, extractText, extractFirstImageUrl, extractFirstFileItem, downloadFile } from './wechat/media.js';
+import { analyzeImage } from './wechat/vision.js';
 import { createSessionStore, type Session } from './session.js';
 import { routeCommand, type CommandContext, type CommandResult } from './commands/router.js';
 import { claudeQuery, type QueryOptions } from './claude/provider.js';
@@ -18,6 +19,9 @@ import { loadConfig, saveConfig } from './config.js';
 import { logger } from './logger.js';
 import { DATA_DIR } from './constants.js';
 import { MessageType, type WeixinMessage } from './wechat/types.js';
+
+// Streaming output file for real-time dashboard
+const STREAM_OUTPUT_FILE = join(DATA_DIR, 'stream_output.txt');
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -443,6 +447,10 @@ async function sendToClaude(
   session.state = 'processing';
   sessionStore.save(account.accountId, session);
 
+  // Initialize stream output file for dashboard
+  const streamHeader = `🟢 处理中...\n用户: ${userText || '(图片)'}\n\n`;
+  writeFileSync(STREAM_OUTPUT_FILE, streamHeader, 'utf-8');
+
   // Create abort controller for this query so it can be cancelled by new messages
   const abortController = new AbortController();
   activeControllers.set(account.accountId, abortController);
@@ -456,14 +464,35 @@ async function sendToClaude(
   // Start typing indicator (keepalive until stopTyping is called)
   const stopTyping = sender.startTyping(fromUserId, contextToken);
 
+  let streamContent = ''; // complete accumulated text for dashboard (out here for finally access)
+
   try {
-    // Download image if present
+    // Download image if present → preprocess with vision model
     let images: QueryOptions['images'];
+    let visionDescription: string | null = null;
     if (imageItem) {
       const base64DataUri = await downloadImage(imageItem);
       if (base64DataUri) {
         const matches = base64DataUri.match(/^data:([^;]+);base64,(.+)$/);
         if (matches) {
+          // Save image to temp file for vision API
+          const tempDir = join(DATA_DIR, 'temp');
+          mkdirSync(tempDir, { recursive: true });
+          const ext = matches[1].split('/')[1] || 'png';
+          const tempPath = join(tempDir, `wx-img-${Date.now()}.${ext}`);
+          writeFileSync(tempPath, Buffer.from(matches[2], 'base64'));
+          logger.info('Image saved for vision preprocessing', { path: tempPath, size: Buffer.byteLength(matches[2], 'base64') });
+
+          // Call vision model to describe the image
+          visionDescription = await analyzeImage(tempPath, userText || '');
+          if (visionDescription) {
+            logger.info('Vision preprocessing successful', { descLength: visionDescription.length });
+          }
+
+          // Clean up temp file
+          try { unlinkSync(tempPath); } catch {}
+
+          // Also pass inline as fallback (DeepSeek may or may not use it)
           images = [
             {
               type: 'image',
@@ -479,7 +508,7 @@ async function sendToClaude(
     }
 
     // Download file if present
-    let prompt = userText || '请分析这张图片';
+    let prompt = userText || (imageItem ? '请分析这张图片' : '');
     if (fileItem) {
       const filePath = await downloadFile(fileItem);
       if (filePath) {
@@ -490,7 +519,13 @@ async function sendToClaude(
       }
     }
 
+    // Prepend vision analysis result to prompt
+    if (visionDescription) {
+      prompt = `[用户发送了一张图片，视觉模型已分析，以下是图片描述]\n\n${visionDescription}\n\n---\n用户的问题: ${prompt}`;
+    }
+
     let textBuffer = '';
+    // streamContent declared outside try block
     let anySent = false;
     let lastSentTime = Date.now();
 
@@ -546,6 +581,10 @@ async function sendToClaude(
         sender.sendText(fromUserId, contextToken, msg).catch(() => {});
         lastSentTime = Date.now();
       }
+      // Update stream output file for dashboard
+      if (streamContent) {
+        try { writeFileSync(STREAM_OUTPUT_FILE, `🟢 处理中...\n用户: ${userText || '(图片)'}\n\n${streamContent}`, 'utf-8'); } catch {}
+      }
     }, 2000);
 
     const queryOptions: QueryOptions = {
@@ -561,6 +600,7 @@ async function sendToClaude(
       images,
       onText: async (delta: string) => {
         textBuffer += delta;
+        streamContent += delta;
 
         // Flush at structural boundaries (only if buffer is substantial) or when approaching size limit
         const shouldFlush =
@@ -580,7 +620,7 @@ async function sendToClaude(
 
     let result = await claudeQuery(queryOptions);
 
-    // If resume failed (e.g. corrupted session), retry without resume
+    // A persisted SDK session can occasionally be invalid after the CLI restarts.
     if (result.error && queryOptions.resume) {
       logger.warn('Resume failed, retrying without resume', { error: result.error, sessionId: queryOptions.resume });
       queryOptions.resume = undefined;
@@ -588,6 +628,21 @@ async function sendToClaude(
       sessionStore.save(account.accountId, session);
       const retryResult = await claudeQuery(queryOptions);
       Object.assign(result, retryResult);
+    }
+
+    // Windows can intermittently fail to initialize the Claude CLI (0xC0000142).
+    // Retry only before any content is produced so users do not receive duplicates.
+    const isTransientStartupFailure = (error?: string) =>
+      !!error && /claude exited with code 3221225794|Failed to spawn claude/i.test(error);
+
+    for (const delayMs of [2_000, 5_000]) {
+      if (result.text || !isTransientStartupFailure(result.error)) break;
+      logger.warn('Transient Claude CLI startup failure, retrying', { error: result.error, delayMs });
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      queryOptions.resume = undefined;
+      session.sdkSessionId = undefined;
+      sessionStore.save(account.accountId, session);
+      result = await claudeQuery(queryOptions);
     }
 
     // Stop periodic flush and send any remaining buffered content
@@ -682,6 +737,16 @@ async function sendToClaude(
     if (activeControllers.get(account.accountId) === abortController) {
       activeControllers.delete(account.accountId);
     }
+    // Update stream file with completion marker, then clear after delay
+    if (streamContent) {
+      try { writeFileSync(STREAM_OUTPUT_FILE, `✅ 已完成 (${new Date().toLocaleTimeString('zh-CN')})\n\n${streamContent}`, 'utf-8'); } catch {}
+    } else {
+      try { writeFileSync(STREAM_OUTPUT_FILE, '⏳ 等待新消息...\n', 'utf-8'); } catch {}
+    }
+    // Clear stream file after 30s so dashboard shows "idle" state
+    setTimeout(() => {
+      try { writeFileSync(STREAM_OUTPUT_FILE, '⏳ 等待新消息...\n\n在微信中发送消息给 Bot，这里会实时显示生成内容。', 'utf-8'); } catch {}
+    }, 30000);
   }
 }
 

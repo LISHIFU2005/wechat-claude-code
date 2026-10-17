@@ -1,4 +1,4 @@
-import { loadJson, saveJson } from '../store.js';
+﻿import { loadJson, saveJson } from '../store.js';
 import { DATA_DIR } from '../constants.js';
 import { join } from 'node:path';
 
@@ -11,3 +11,8 @@ export function loadSyncBuf(): string {
 export function saveSyncBuf(buf: string): void {
   saveJson(SYNC_BUF_PATH, buf);
 }
+
+export function clearSyncBuf(): void {
+  saveJson(SYNC_BUF_PATH, '');
+}
+

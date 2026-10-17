@@ -1,10 +1,10 @@
-import { WeChatApi } from './api.js';
-import { loadSyncBuf, saveSyncBuf } from './sync-buf.js';
+﻿import { WeChatApi } from './api.js';
+import { clearSyncBuf, loadSyncBuf, saveSyncBuf } from './sync-buf.js';
 import { logger } from '../logger.js';
 import type { WeixinMessage } from './types.js';
 
 const SESSION_EXPIRED_ERRCODE = -14;
-const SESSION_EXPIRED_PAUSE_MS = 60 * 60 * 1000; // 1 hour
+const SESSION_EXPIRED_PAUSE_MS = 60 * 1000; // retry quickly after network/session hiccups
 const BACKOFF_THRESHOLD = 3;
 const BACKOFF_LONG_MS = 30_000;
 const BACKOFF_SHORT_MS = 3_000;
@@ -31,7 +31,8 @@ export function createMonitor(api: WeChatApi, callbacks: MonitorCallbacks) {
         const resp = await api.getUpdates(buf || undefined);
 
         if (resp.ret === SESSION_EXPIRED_ERRCODE) {
-          logger.warn('Session expired, pausing for 1 hour');
+          logger.warn('Session expired or sync cursor invalid, clearing sync buffer and retrying soon');
+          clearSyncBuf();
           callbacks.onSessionExpired();
           await sleep(SESSION_EXPIRED_PAUSE_MS, controller.signal);
           consecutiveFailures = 0;
@@ -122,3 +123,4 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }, { once: true });
   });
 }
+

@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   GetUpdatesResp,
   SendMessageReq,
   GetUploadUrlResp,
@@ -19,7 +19,7 @@ export class WeChatApi {
   private readonly baseUrl: string;
   private readonly uin: string;
   private readonly nextSendTime = new Map<string, number>();
-  private static readonly MIN_SEND_INTERVAL = 2500;
+  private static readonly MIN_SEND_INTERVAL = 5000;
 
   constructor(token: string, baseUrl: string = 'https://ilinkai.weixin.qq.com') {
     if (baseUrl) {
@@ -112,7 +112,7 @@ export class WeChatApi {
       }
     }
 
-    const MAX_RETRIES = 2;
+    const MAX_RETRIES = 4;
     let delay = 3_000;
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       const res = await this.request<{ ret?: number }>('ilink/bot/sendmessage', req);
@@ -126,7 +126,7 @@ export class WeChatApi {
         }
         logger.warn('sendMessage rate-limited (ret:-2), retrying', { attempt, delayMs: delay });
         await new Promise(r => setTimeout(r, delay));
-        delay = Math.min(delay * 2, 15_000);
+        delay = Math.min(delay * 2, 60_000);
         continue;
       }
       return;
@@ -152,3 +152,4 @@ export class WeChatApi {
     return this.request<GetUploadUrlResp>('ilink/bot/getuploadurl', req);
   }
 }
+

@@ -14,7 +14,9 @@ export interface AccountData {
   createdAt: string;
 }
 
-const ACCOUNTS_DIR = join(homedir(), '.wechat-claude-code', 'accounts');
+import { DATA_DIR } from '../constants.js';
+
+const ACCOUNTS_DIR = join(DATA_DIR, 'accounts');
 
 function accountPath(accountId: string): string {
   validateAccountId(accountId);
