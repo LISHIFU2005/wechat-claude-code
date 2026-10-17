@@ -15,10 +15,13 @@ import { analyzeImage } from './wechat/vision.js';
 import { createSessionStore, type Session } from './session.js';
 import { routeCommand, type CommandContext, type CommandResult } from './commands/router.js';
 import { claudeQuery, type QueryOptions } from './claude/provider.js';
+import { TurnRouter } from './claude/turn-router.js';
+import { filterToolNoise } from './claude/tool-noise-filter.js';
 import { loadConfig, saveConfig } from './config.js';
 import { logger } from './logger.js';
 import { DATA_DIR } from './constants.js';
 import { MessageType, type WeixinMessage } from './wechat/types.js';
+import { loadPendingQueue, savePendingQueue, type PendingItem } from './pending-queue.js';
 
 // Streaming output file for real-time dashboard
 const STREAM_OUTPUT_FILE = join(DATA_DIR, 'stream_output.txt');
@@ -361,6 +364,10 @@ async function handleMessage(
   const fromUserId = msg.from_user_id;
   sharedCtx.lastContextToken = contextToken;
 
+  // Flush any pending messages from prior rate-limit windows. User's new
+  // message brings a fresh context_token, which resets the iLink 11-msg quota.
+  await flushPending(account.accountId, fromUserId, contextToken, sender);
+
   // Extract text from items
   const userText = extractTextFromItems(msg.item_list);
   const imageItem = extractFirstImageUrl(msg.item_list);
@@ -428,6 +435,51 @@ async function handleMessage(
 
 function extractTextFromItems(items: NonNullable<WeixinMessage['item_list']>): string {
   return items.map((item) => extractText(item)).filter(Boolean).join('\n');
+}
+
+/**
+ * Drain the pending message queue (messages that couldn't be delivered in a
+ * prior rate-limit window). Called whenever a fresh user message arrives with
+ * a new context_token. Each flush attempt stops at the first failure —
+ * remaining items stay queued for the next user message.
+ */
+async function flushPending(
+  accountId: string,
+  toUserId: string,
+  contextToken: string,
+  sender: ReturnType<typeof createSender>,
+): Promise<void> {
+  const queue = loadPendingQueue(accountId);
+  if (queue.length === 0) return;
+
+  logger.info('Flushing pending queue', { accountId, pending: queue.length });
+  const stillPending: PendingItem[] = [];
+
+  for (const item of queue) {
+    try {
+      const chunks = splitMessage(item.text);
+      for (const chunk of chunks) {
+        await sender.sendText(toUserId, contextToken, chunk);
+      }
+    } catch (err) {
+      logger.warn('Flush stopped at rate-limit, keeping remaining items queued', {
+        accountId,
+        flushed: queue.length - stillPending.length - 1,
+        remaining: stillPending.length + 1,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      stillPending.push(item);
+    }
+  }
+
+  savePendingQueue(accountId, stillPending);
+
+  if (stillPending.length > 0 && stillPending.length === queue.length) {
+    // Nothing got flushed this round — nudge the user.
+    await sender
+      .sendText(toUserId, contextToken, `⏳ 还有 ${stillPending.length} 条暂存消息未能推送，再发任意消息我会继续补发。`)
+      .catch(() => {});
+  }
 }
 
 async function sendToClaude(
@@ -524,42 +576,50 @@ async function sendToClaude(
       prompt = `[用户发送了一张图片，视觉模型已分析，以下是图片描述]\n\n${visionDescription}\n\n---\n用户的问题: ${prompt}`;
     }
 
-    let textBuffer = '';
-    // streamContent declared outside try block
     let anySent = false;
     let lastSentTime = Date.now();
+    let pendingRetry: { text: string; role: 'interstitial' | 'final' } | null = null;
 
-    const MIN_BATCH_FLUSH_LEN = 30;
-    const SOFT_FLUSH_LIMIT = 3800;
-
-    /** Check if buffer ends at a structural boundary (double newline or horizontal rule). */
-    function endsWithStructuralBoundary(text: string): boolean {
-      return /\n\n\s*$/.test(text) || /\n[-*_]{3,}\s*$/.test(text);
-    }
-
-    // Serial promise chain — each flushText() appends to the chain, no flags needed
+    // Serial promise chain — each emit appends to the chain, no flags needed
     let flushChain: Promise<void> = Promise.resolve();
 
-    function flushText(): Promise<void> {
-      // Capture and clear synchronously to prevent race condition:
-      // new deltas can arrive while the chain awaits sendText,
-      // causing the async callback to clear content it never captured.
-      const captured = textBuffer.trim();
-      textBuffer = '';
-      if (!captured) return flushChain;
+    function emitText(text: string, role: 'interstitial' | 'final'): void {
+      if (!text.trim()) return;
 
+      // 若上一次发送失败留下了 pendingRetry，先用它原本的 role 单独补发，
+      // 不要和当前 role 的文本合并（避免 interstitial 内容混进 final 答案）。
+      if (pendingRetry) {
+        const stuck = pendingRetry;
+        pendingRetry = null;
+        scheduleSend(stuck.text, stuck.role);
+      }
+
+      scheduleSend(text, role);
+    }
+
+    function scheduleSend(text: string, role: 'interstitial' | 'final'): void {
+      if (!text.trim()) return;
       flushChain = flushChain.then(async () => {
-        const chunks = splitMessage(captured);
-        for (const chunk of chunks) {
-          await sender.sendText(fromUserId, contextToken, chunk);
+        const chunks = splitMessage(text);
+        for (let i = 0; i < chunks.length; i++) {
+          try {
+            await sender.sendText(fromUserId, contextToken, chunks[i]);
+          } catch (err) {
+            pendingRetry = { text: chunks.slice(i).join('\n\n'), role };
+            logger.warn('emitText send failed, content retained for retry', {
+              role,
+              error: err instanceof Error ? err.message : String(err),
+              retainedChunks: chunks.length - i,
+            });
+            return;
+          }
         }
         anySent = true;
         lastSentTime = Date.now();
-      }).catch((err) => {
-        logger.error('flushText send failed', { error: err instanceof Error ? err.message : String(err) });
       });
-      return flushChain;
     }
+
+    const router = new TurnRouter((msg) => emitText(filterToolNoise(msg.text), msg.role));
 
     // Safety net: send keepalive if nothing was sent for 5 minutes
     const SILENCE_WARNING_MS = 5 * 60 * 1000;
@@ -598,23 +658,12 @@ async function sendToClaude(
       ].filter(Boolean).join('\n'),
       abortController,
       images,
-      onText: async (delta: string) => {
-        textBuffer += delta;
+      onText: (delta: string) => {
         streamContent += delta;
-
-        // Flush at structural boundaries (only if buffer is substantial) or when approaching size limit
-        const shouldFlush =
-          (endsWithStructuralBoundary(textBuffer) && textBuffer.trim().length >= MIN_BATCH_FLUSH_LEN)
-          || textBuffer.length > SOFT_FLUSH_LIMIT;
-
-        if (shouldFlush) {
-          await flushText();
-        }
+        router.onText(delta);
       },
-      onBlockEnd: () => {
-        if (textBuffer.trim().length >= MIN_BATCH_FLUSH_LEN || textBuffer.length > SOFT_FLUSH_LIMIT) {
-          flushText();
-        }
+      onTurnEnd: (stopReason: string) => {
+        router.onTurnEnd(stopReason);
       },
     };
 
@@ -645,9 +694,68 @@ async function sendToClaude(
       result = await claudeQuery(queryOptions);
     }
 
-    // Stop periodic flush and send any remaining buffered content
+    // Stop periodic flush, drain router (final 先于 interstitial), wait for queued sends
     clearInterval(flushTimer);
-    await flushText();
+    router.drain();
+    await flushChain;
+
+    // 兜底重试：drain() 的最后一次发送若失败，pendingRetry 会卡住没有下一个 emit 接力。
+    // 这里做有上限的终态重试，避免静默丢内容（commit d6d7d62 的 "never silently drop" 保证）。
+    const MAX_TERMINAL_ATTEMPTS = 3;
+    let terminalAttempt = 0;
+    while (pendingRetry && terminalAttempt < MAX_TERMINAL_ATTEMPTS) {
+      const stuck: { text: string; role: 'interstitial' | 'final' } = pendingRetry;
+      pendingRetry = null;
+      terminalAttempt++;
+      const delayMs = terminalAttempt * 5_000;  // 5s, 10s, 15s
+      logger.warn(`terminal retry ${terminalAttempt}/${MAX_TERMINAL_ATTEMPTS} for stranded content`, {
+        role: stuck.role,
+        delayMs,
+        textLength: stuck.text.length,
+      });
+      await new Promise(r => setTimeout(r, delayMs));
+
+      const chunks = splitMessage(stuck.text);
+      let failed = false;
+      for (let i = 0; i < chunks.length; i++) {
+        try {
+          await sender.sendText(fromUserId, contextToken, chunks[i]);
+          anySent = true;
+          lastSentTime = Date.now();
+        } catch (err) {
+          pendingRetry = { text: chunks.slice(i).join('\n\n'), role: stuck.role };
+          logger.warn('terminal retry failed', {
+            attempt: terminalAttempt,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          failed = true;
+          break;
+        }
+      }
+      if (!failed) break;
+    }
+
+    if (pendingRetry) {
+      // Park the stranded content to the pending queue. It will be flushed
+      // automatically when the user's next message brings a fresh context_token
+      // (which resets the iLink 11-msg quota).
+      const queue = loadPendingQueue(account.accountId);
+      queue.push({
+        text: pendingRetry.text,
+        role: pendingRetry.role,
+        queuedAt: Date.now(),
+      });
+      savePendingQueue(account.accountId, queue);
+      logger.warn('content parked to pending queue', {
+        role: pendingRetry.role,
+        textLength: pendingRetry.text.length,
+        queueSize: queue.length,
+      });
+      await sender
+        .sendText(fromUserId, contextToken, '⏳ 部分内容因微信单次推送上限暂存，下次你回复任意消息时自动补发。')
+        .catch(() => {});
+      pendingRetry = null;
+    }
 
     // Send result back to WeChat
     if (result.text) {
