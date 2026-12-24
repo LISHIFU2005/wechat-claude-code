@@ -1,9 +1,19 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
+import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { writeFileSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { logger } from '../logger.js';
+
+/** Kill the Claude CLI and all of its descendants (uv/python/Chrome/etc.). */
+function killProcessTree(child?: ChildProcess): void {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], () => { /* ignore */ });
+  } else {
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -238,7 +248,11 @@ export async function claudeQuery(options: QueryOptions): Promise<QueryResult> {
     resetSilenceTimer(); // start the first timer
 
     try {
-      child = spawn('claude', args, {
+      // 直接指向真实 exe，避开 Windows 上 PATH 里的 .cmd/shim 被
+      // 后台 daemon（无控制台、隐藏窗口）解析成错误进程（exit code 5）。
+      const directExe = join(homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+      const claudeBin = process.platform === 'win32' && existsSync(directExe) ? directExe : 'claude';
+      child = spawn(claudeBin, args, {
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env },
@@ -256,7 +270,7 @@ export async function claudeQuery(options: QueryOptions): Promise<QueryResult> {
     // Timeout
     const timeoutId = setTimeout(() => {
       logger.warn('Claude CLI query timed out, killing process');
-      child!.kill('SIGTERM');
+      killProcessTree(child);
       const partialText = parserState.textParts.join('\n').trim();
       finish({
         text: partialText,
@@ -268,13 +282,13 @@ export async function claudeQuery(options: QueryOptions): Promise<QueryResult> {
     // Abort handling
     const onAbort = () => {
       logger.info('Claude CLI query aborted');
-      child!.kill('SIGTERM');
+      killProcessTree(child);
       const partialText = parserState.textParts.join('\n').trim();
       finish({ text: partialText, sessionId: parserState.sessionId });
     };
     abortController?.signal.addEventListener('abort', onAbort, { once: true });
 
-    // Collect stderr
+    // Collect stderr for startup-failure diagnostics
     const stderrParts: string[] = [];
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => {
@@ -304,7 +318,12 @@ export async function claudeQuery(options: QueryOptions): Promise<QueryResult> {
       if (code !== 0 && code !== null && !parserState.textParts.length && !parserState.errorMessage) {
         const stderr = stderrParts.join('').trim();
         parserState.errorMessage = stderr || `claude exited with code ${code}`;
-        logger.error('Claude CLI exited with error', { code, stderr: stderr.slice(0, 500) });
+        logger.error('Claude CLI exited with error', {
+          code,
+          stderr: stderr.slice(0, 500),
+          cwd,
+          argv: args,
+        });
       }
 
       const fullText = parserState.textParts.join('\n').trim();

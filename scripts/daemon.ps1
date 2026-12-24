@@ -37,49 +37,62 @@ function Get-KeepAwakePid {
 }
 
 function Start-Daemon {
-    $existingPid = Get-DaemonPid
-    if ($existingPid) {
-        Write-Output "Already running (PID: $existingPid)"
-        return
-    }
-
-    New-Item -ItemType Directory -Force -Path (Join-Path $DATA_DIR "logs") | Out-Null
-
-    $nodeBin = (Get-Command node -ErrorAction SilentlyContinue).Source
-    if (-not $nodeBin) {
-        Write-Error "Node.js not found in PATH"
-        return
-    }
-
-    $stdoutLog = Join-Path $DATA_DIR "logs\stdout.log"
-    $stderrLog = Join-Path $DATA_DIR "logs\stderr.log"
-
-    Write-Output "Starting wechat-claude-code daemon..."
-
-    $proc = Start-Process -FilePath $nodeBin `
-        -ArgumentList "dist/main.js", "start" `
-        -WorkingDirectory $PROJECT_DIR `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $stdoutLog `
-        -RedirectStandardError $stderrLog `
-        -PassThru
-
-    $proc.Id | Out-File -FilePath $PID_FILE -NoNewline -Encoding ascii
-    Write-Output "Daemon started (PID: $($proc.Id))"
-
-    # Also disable hibernate timeout (set to 0 = never) to prevent 3h auto-hibernate
+    # 跨进程锁：开机任务 / 登录任务 / watchdog / 启动文件夹会在同一时刻都调
+    # "daemon.ps1 start"。2026-12-19 曾因没有锁而同时起了两个 node 桥接
+    # （每条微信消息被回了两次）。这里用命名互斥量把「检查 + 启动」串行化。
+    $startMutex = New-Object System.Threading.Mutex($false, "wechat-claude-code-daemon-start")
+    $lockTaken = $false
+    try { $lockTaken = $startMutex.WaitOne(20000) } catch { $lockTaken = $true }
+    if (-not $lockTaken) { Write-Output "Another start is in progress; skip"; return }
     try {
-        powercfg /change -hibernate-timeout-ac 0 2>&1 | Out-Null
-        powercfg /change -hibernate-timeout-dc 0 2>&1 | Out-Null
-        Write-Output "Hibernate disabled (set to never)"
-    } catch {
-        Write-Output "Note: Could not disable hibernate (may need admin)"
+        $existingPid = Get-DaemonPid
+        if ($existingPid) {
+            Write-Output "Already running (PID: $existingPid)"
+            return
+        }
+
+        New-Item -ItemType Directory -Force -Path (Join-Path $DATA_DIR "logs") | Out-Null
+
+        $nodeBin = (Get-Command node -ErrorAction SilentlyContinue).Source
+        if (-not $nodeBin) {
+            Write-Error "Node.js not found in PATH"
+            return
+        }
+
+        $stdoutLog = Join-Path $DATA_DIR "logs\stdout.log"
+        $stderrLog = Join-Path $DATA_DIR "logs\stderr.log"
+
+        Write-Output "Starting wechat-claude-code daemon..."
+
+        $proc = Start-Process -FilePath $nodeBin `
+            -ArgumentList "dist/main.js", "start" `
+            -WorkingDirectory $PROJECT_DIR `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $stdoutLog `
+            -RedirectStandardError $stderrLog `
+            -PassThru
+
+        $proc.Id | Out-File -FilePath $PID_FILE -NoNewline -Encoding ascii
+        Write-Output "Daemon started (PID: $($proc.Id))"
+
+        # Also disable hibernate timeout (set to 0 = never) to prevent 3h auto-hibernate
+        try {
+            powercfg /change -hibernate-timeout-ac 0 2>&1 | Out-Null
+            powercfg /change -hibernate-timeout-dc 0 2>&1 | Out-Null
+            Write-Output "Hibernate disabled (set to never)"
+        } catch {
+            Write-Output "Note: Could not disable hibernate (may need admin)"
+        }
+
+        # Start keep-awake companion process
+        Start-KeepAwake $proc.Id
+
+        Write-Output "Logs: $stdoutLog"
     }
-
-    # Start keep-awake companion process
-    Start-KeepAwake $proc.Id
-
-    Write-Output "Logs: $stdoutLog"
+    finally {
+        try { $startMutex.ReleaseMutex() } catch { }
+        try { $startMutex.Dispose() } catch { }
+    }
 }
 
 function Start-KeepAwake {

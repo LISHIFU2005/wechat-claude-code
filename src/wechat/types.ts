@@ -70,6 +70,33 @@ export interface MessageItem {
   voice_item?: VoiceItem;
   file_item?: FileItem;
   video_item?: VideoItem;
+  /** Present when user quotes/references a previous message */
+  ref_msg?: RefMsg;
+}
+
+// ── Quote / Reference (引用消息) ─────────────────────────────────────────────
+
+export interface RefMessageItem {
+  type: number;
+  create_time_ms?: number;
+  update_time_ms?: number;
+  is_completed?: boolean;
+  msg_id?: string;
+  button_item_list?: any[];
+  at_bot_username_list?: any[];
+}
+
+export interface PartialText {
+  start?: string;
+  end?: string;
+  startindex?: number;
+  endindex?: number;
+  quotemd5?: string;
+}
+
+export interface RefMsg {
+  message_item?: RefMessageItem;
+  partial_text?: PartialText;
 }
 
 // ── Weixin Message ──────────────────────────────────────────────────────────

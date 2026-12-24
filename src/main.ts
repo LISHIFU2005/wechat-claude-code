@@ -1,8 +1,9 @@
 import { createInterface } from 'node:readline';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { join, basename } from 'node:path';
-import { unlinkSync, writeFileSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
+import { unlinkSync, writeFileSync, mkdirSync, appendFileSync, existsSync, copyFileSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 import { WeChatApi } from './wechat/api.js';
@@ -10,7 +11,7 @@ import { saveAccount, loadLatestAccount, type AccountData } from './wechat/accou
 import { startQrLogin, waitForQrScan } from './wechat/login.js';
 import { createMonitor, type MonitorCallbacks } from './wechat/monitor.js';
 import { createSender } from './wechat/send.js';
-import { downloadImage, extractText, extractFirstImageUrl, extractFirstFileItem, downloadFile } from './wechat/media.js';
+import { downloadImage, extractText, extractQuotePrefix, extractFirstImageUrl, extractFirstFileItem, downloadFile } from './wechat/media.js';
 import { analyzeImage } from './wechat/vision.js';
 import { createSessionStore, type Session } from './session.js';
 import { routeCommand, type CommandContext, type CommandResult } from './commands/router.js';
@@ -20,11 +21,27 @@ import { filterToolNoise } from './claude/tool-noise-filter.js';
 import { loadConfig, saveConfig } from './config.js';
 import { logger } from './logger.js';
 import { DATA_DIR } from './constants.js';
-import { MessageType, type WeixinMessage } from './wechat/types.js';
+import { MessageType, MessageItemType, type WeixinMessage } from './wechat/types.js';
 import { loadPendingQueue, savePendingQueue, type PendingItem } from './pending-queue.js';
 
 // Streaming output file for real-time dashboard
 const STREAM_OUTPUT_FILE = join(DATA_DIR, 'stream_output.txt');
+
+// ---------------------------------------------------------------------------
+// Process-level resilience
+// ---------------------------------------------------------------------------
+// A transient network/DNS failure (e.g. Wi-Fi adapter handover by nekodrop)
+// must never take down the whole bridge. Log it and keep the daemon alive.
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error('Unhandled promise rejection (kept alive)', {
+    error: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+process.on('uncaughtException', (err: Error) => {
+  logger.error('Uncaught exception (kept alive)', {
+    error: err instanceof Error ? err.message : String(err),
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -290,21 +307,126 @@ async function runDaemon(): Promise<void> {
 
   // -- Wire the monitor callbacks --
 
-  /** Handle priority commands (/stop, /clear) immediately, bypassing the serial queue. */
-  function handlePriorityCommand(msg: WeixinMessage): boolean {
-    if (msg.message_type !== MessageType.USER || !msg.item_list) return false;
-    const text = extractTextFromItems(msg.item_list);
-    if (!text.startsWith('/stop') && !text.startsWith('/clear')) return false;
-    if (session.state !== 'processing') return false;
-
+  /** Force-stop the active query and clear the queue. Returns what was stopped. */
+  function forceStop(reason: string): { stopped: boolean; queued: number } {
     const ctrl = activeControllers.get(account!.accountId);
-    if (ctrl) { ctrl.abort(); activeControllers.delete(account!.accountId); }
+    const wasProcessing = session.state === 'processing' || !!ctrl;
+    if (ctrl) {
+      ctrl.abort();
+      activeControllers.delete(account!.accountId);
+    }
+    const queued = messageQueue.length;
+    messageQueue.length = 0;
     session.state = 'idle';
     sessionStore.save(account!.accountId, session);
+    logger.info('Force stop requested', { reason, wasProcessing, queued });
+    return { stopped: wasProcessing, queued };
+  }
 
-    if (text.startsWith('/stop')) {
-      messageQueue.length = 0;
-      sender.sendText(msg.from_user_id!, msg.context_token ?? '', '⏹ 已停止当前对话，排队中的消息已清空。').catch(() => {});
+  // Dashboard actions are durable JSON tasks. Convert them into the same
+  // serial queue used by WeChat messages, so dashboard buttons execute real
+  // Claude work instead of merely copying a prompt to the clipboard.
+  const dashboardTaskTimer = setInterval(() => {
+    try {
+      const targetPath = join(DATA_DIR, 'deskmon-target.json');
+      if (!existsSync(targetPath)) return;
+      const target = JSON.parse(readFileSync(targetPath, 'utf8')) as {
+        userId?: string;
+        contextToken?: string;
+        updatedAt?: number;
+      };
+      if (!target.userId || !target.contextToken) return;
+      const inboxDir = join(DATA_DIR, 'inbox');
+      const processedDir = join(inboxDir, 'processed');
+      mkdirSync(processedDir, { recursive: true });
+      const files = readdirSync(inboxDir)
+        .filter((name) => name.startsWith('dashboard_task_') && name.endsWith('.json'))
+        .sort();
+      for (const name of files) {
+        const source = join(inboxDir, name);
+        let task: { type?: string; prompt?: string };
+        try {
+          task = JSON.parse(readFileSync(source, 'utf8'));
+        } catch (err) {
+          logger.warn('Dashboard task ignored: invalid JSON', { name, error: String(err) });
+          renameSync(source, join(processedDir, `${name}.invalid`));
+          continue;
+        }
+        if (task.type !== 'dashboard_task' || !task.prompt?.trim()) {
+          renameSync(source, join(processedDir, `${name}.invalid`));
+          continue;
+        }
+        // Move before enqueueing: a daemon restart cannot execute the same
+        // dashboard click twice after the queue has accepted it.
+        renameSync(source, join(processedDir, name));
+        messageQueue.push({
+          message_type: MessageType.USER,
+          from_user_id: target.userId,
+          context_token: target.contextToken,
+          item_list: [{
+            type: MessageItemType.TEXT,
+            text_item: { text: task.prompt.trim() },
+          }],
+        });
+        logger.info('Dashboard task queued', { name });
+      }
+      if (files.length > 0) void drainQueue();
+    } catch (err) {
+      logger.warn('Dashboard task watcher failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }, 1500);
+
+  // Local control server: always responsive even while a query is running.
+  const CONTROL_PORT = Number(process.env.BRIDGE_CONTROL_PORT || 8788);
+  const controlServer = createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const url = (req.url || '').split('?')[0];
+    if (url === '/status') {
+      res.end(JSON.stringify({
+        state: session.state,
+        processing: activeControllers.has(account!.accountId),
+        queued: messageQueue.length,
+      }));
+      return;
+    }
+    if (url === '/stop') {
+      const result = forceStop('control-api');
+      res.end(JSON.stringify({ ok: true, ...result }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ ok: false, error: 'not found' }));
+  });
+  controlServer.listen(CONTROL_PORT, '127.0.0.1', () => {
+    logger.info('Control server listening', { port: CONTROL_PORT });
+  });
+  controlServer.on('error', (err) => {
+    logger.warn('Control server failed to start', { error: String(err) });
+  });
+
+  /** Handle priority commands (/stop, /clear, Chinese stop aliases) immediately, bypassing the serial queue. */
+  function handlePriorityCommand(msg: WeixinMessage): boolean {
+    if (msg.message_type !== MessageType.USER || !msg.item_list) return false;
+    const text = extractTextFromItems(msg.item_list).trim();
+    const lower = text.toLowerCase();
+    const stopAliases = ['停止', '强制停止', '停', '停止任务', '取消任务', '别做了', '停一下', 'stop'];
+    const isStop = text.startsWith('/stop') || stopAliases.includes(lower);
+    const isClear = text.startsWith('/clear');
+    if (!isStop && !isClear) return false;
+
+    if (isStop) {
+      const result = forceStop('wechat-command');
+      const reply = result.stopped
+        ? `⏹ 已强制停止当前任务${result.queued ? `，清空 ${result.queued} 条排队消息` : ''}。`
+        : '当前没有运行中的任务。';
+      sender.sendText(msg.from_user_id!, msg.context_token ?? '', reply).catch(() => {});
+      return true;
+    }
+
+    // /clear
+    if (session.state === 'processing') {
+      forceStop('wechat-clear');
     }
     return true;
   }
@@ -327,7 +449,9 @@ async function runDaemon(): Promise<void> {
 
   function shutdown(): void {
     logger.info('Shutting down...');
+    clearInterval(dashboardTaskTimer);
     monitor.stop();
+    try { controlServer.close(); } catch { /* ignore */ }
     process.exit(0);
   }
 
@@ -372,6 +496,23 @@ async function handleMessage(
   const userText = extractTextFromItems(msg.item_list);
   const imageItem = extractFirstImageUrl(msg.item_list);
   const fileItem = extractFirstFileItem(msg.item_list);
+
+  // deskmon: persist the latest reply target and incoming text for the local
+  // desktop monitor (proactive alerts + acknowledgement of lock countdowns).
+  try {
+    writeFileSync(
+      join(DATA_DIR, 'deskmon-target.json'),
+      JSON.stringify({ userId: fromUserId, contextToken, updatedAt: Date.now() }),
+      'utf8',
+    );
+    appendFileSync(
+      join(DATA_DIR, 'deskmon-inbox.jsonl'),
+      JSON.stringify({ ts: Date.now(), userId: fromUserId, text: userText || '[非文字消息]' }) + '\n',
+      'utf8',
+    );
+  } catch (err) {
+    logger.warn('deskmon context write failed', { err: err instanceof Error ? err.message : String(err) });
+  }
 
   // Drop non-command messages while processing (priority commands already handled upstream)
   if (session.state === 'processing' && !userText.startsWith('/')) {
@@ -434,7 +575,11 @@ async function handleMessage(
 }
 
 function extractTextFromItems(items: NonNullable<WeixinMessage['item_list']>): string {
-  return items.map((item) => extractText(item)).filter(Boolean).join('\n');
+  return items.map((item) => {
+    const quotePrefix = extractQuotePrefix(item);
+    const text = extractText(item);
+    return quotePrefix + text;
+  }).filter(Boolean).join('\n');
 }
 
 /**
@@ -535,6 +680,17 @@ async function sendToClaude(
           writeFileSync(tempPath, Buffer.from(matches[2], 'base64'));
           logger.info('Image saved for vision preprocessing', { path: tempPath, size: Buffer.byteLength(matches[2], 'base64') });
 
+          // 归档用户发来的图片（永久保留，不随临时文件清理）
+          try {
+            const inboxDir = join(DATA_DIR, 'inbox', new Date().toISOString().slice(0, 10));
+            mkdirSync(inboxDir, { recursive: true });
+            const archivePath = join(inboxDir, `wx-img-${Date.now()}.${ext}`);
+            copyFileSync(tempPath, archivePath);
+            logger.info('Image archived for user', { path: archivePath });
+          } catch (err) {
+            logger.warn('Failed to archive user image', { error: String(err) });
+          }
+
           // Call vision model to describe the image
           visionDescription = await analyzeImage(tempPath, userText || '');
           if (visionDescription) {
@@ -565,6 +721,16 @@ async function sendToClaude(
       const filePath = await downloadFile(fileItem);
       if (filePath) {
         const fileName = fileItem.file_item?.file_name || basename(filePath);
+        // 归档用户发来的文件（永久保留）
+        try {
+          const inboxDir = join(DATA_DIR, 'inbox', new Date().toISOString().slice(0, 10));
+          mkdirSync(inboxDir, { recursive: true });
+          const archivePath = join(inboxDir, `${Date.now()}-${fileName}`);
+          copyFileSync(filePath, archivePath);
+          logger.info('File archived for user', { path: archivePath });
+        } catch (err) {
+          logger.warn('Failed to archive user file', { error: String(err) });
+        }
         prompt = userText
           ? `${userText}\n\n用户发送了文件: ${fileName}\n文件已保存到: ${filePath}\n请先读取这个文件再回答。`
           : `用户发送了文件: ${fileName}\n文件已保存到: ${filePath}\n请读取这个文件并总结其内容。`;
@@ -682,7 +848,7 @@ async function sendToClaude(
     // Windows can intermittently fail to initialize the Claude CLI (0xC0000142).
     // Retry only before any content is produced so users do not receive duplicates.
     const isTransientStartupFailure = (error?: string) =>
-      !!error && /claude exited with code 3221225794|Failed to spawn claude/i.test(error);
+      !!error && /claude exited with code (?:3221225794|5)\b|Failed to spawn claude/i.test(error);
 
     for (const delayMs of [2_000, 5_000]) {
       if (result.text || !isTransientStartupFailure(result.error)) break;
@@ -834,7 +1000,8 @@ async function sendToClaude(
     } else {
       const errorMsg = err instanceof Error ? err.message : String(err);
       logger.error('Error in sendToClaude', { error: errorMsg });
-      await sender.sendText(fromUserId, contextToken, '处理消息时出错，请稍后重试。');
+      // 网络中断时这条错误提示本身也可能发送失败，别让它冒泡成 unhandled rejection
+      await sender.sendText(fromUserId, contextToken, '处理消息时出错，请稍后重试。').catch(() => {});
     }
     session.state = 'idle';
     sessionStore.save(account.accountId, session);

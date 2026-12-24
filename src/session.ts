@@ -24,7 +24,10 @@ export interface Session {
   maxHistoryLength?: number;
 }
 
-const DEFAULT_MAX_HISTORY = 100;
+// 用户要求：对话永久保存，不再按条数截断（历史归档另由 dashboard 的 chat_archive.jsonl 兜底）
+const DEFAULT_MAX_HISTORY = 1000000;
+// 低于此值的历史长度视为旧默认值，加载时自动放宽，避免老的 maxHistoryLength=100 继续截断
+const LEGACY_MIN_HISTORY = 10000;
 
 export function createSessionStore() {
   function getSessionPath(accountId: string): string {
@@ -45,7 +48,7 @@ export function createSessionStore() {
     if (!session.chatHistory) {
       session.chatHistory = [];
     }
-    if (!session.maxHistoryLength) {
+    if (!session.maxHistoryLength || session.maxHistoryLength < LEGACY_MIN_HISTORY) {
       session.maxHistoryLength = DEFAULT_MAX_HISTORY;
     }
 
@@ -72,7 +75,9 @@ export function createSessionStore() {
       model: currentSession?.model,
       state: 'idle',
       chatHistory: [],
-      maxHistoryLength: currentSession?.maxHistoryLength || DEFAULT_MAX_HISTORY,
+      maxHistoryLength: (currentSession?.maxHistoryLength && currentSession.maxHistoryLength >= LEGACY_MIN_HISTORY)
+        ? currentSession.maxHistoryLength
+        : DEFAULT_MAX_HISTORY,
     };
     save(accountId, session);
     return session;

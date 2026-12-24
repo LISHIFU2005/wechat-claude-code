@@ -83,6 +83,37 @@ export function extractText(item: MessageItem): string {
 }
 
 /**
+ * Extract quote/reference context from a MessageItem's ref_msg.
+ * Returns a formatted prefix string, or empty string.
+ */
+export function extractQuotePrefix(item: MessageItem): string {
+  const ref = item.ref_msg;
+  if (!ref) return '';
+
+  const parts: string[] = [];
+  const mi = ref.message_item;
+
+  if (mi?.msg_id) {
+    let timeStr = '';
+    if (mi.create_time_ms) {
+      const d = new Date(mi.create_time_ms);
+      timeStr = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    }
+    parts.push(`msg_id=${mi.msg_id}`);
+    if (timeStr) parts.push(`时间=${timeStr}`);
+  }
+
+  const pt = ref.partial_text;
+  if (pt?.start && pt?.end) {
+    const range = pt.start === pt.end ? `"${pt.start}"` : `"${pt.start}"..."${pt.end}"`;
+    parts.push(`引用="${range}"`);
+  }
+
+  if (parts.length === 0) return '';
+  return `[💬 用户引用了消息: ${parts.join(', ')}]\n`;
+}
+
+/**
  * Find the first IMAGE type item in a list.
  */
 export function extractFirstImageUrl(items?: MessageItem[]): MessageItem | undefined {

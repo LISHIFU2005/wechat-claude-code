@@ -82,7 +82,9 @@ export function createSender(api: WeChatApi, botAccountId: string) {
       } catch {
         // ignore
       }
-    })();
+    })().catch((err) => {
+      logger.debug('typing loop failed', { err: err instanceof Error ? err.message : String(err) });
+    });
 
     return () => {
       cancelled = true;

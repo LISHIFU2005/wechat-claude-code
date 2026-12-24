@@ -7,10 +7,11 @@ import { readFileSync } from 'node:fs';
 import { logger } from '../logger.js';
 
 interface VisionConfig {
-  provider: string;       // "qwen" | "doubao" | "openai"
+  provider: string;       // "qwen" | "doubao" | "openai" | "zhipu"
   apiKey: string;
   baseUrl: string;
   model: string;
+  fallbackModel?: string;
 }
 
 function getVisionConfig(): VisionConfig | null {
@@ -45,7 +46,21 @@ function getVisionConfig(): VisionConfig | null {
       provider: 'openai',
       apiKey,
       baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-      model: process.env.VISION_MODEL || 'gpt-4o',
+      model: process.env.OPENAI_MODEL || process.env.VISION_MODEL || 'gpt-4o',
+      fallbackModel: process.env.OPENAI_FALLBACK_MODEL,
+    };
+  }
+
+  if (provider === 'zhipu') {
+    const apiKey = process.env.ZHIPU_API_KEY || '';
+    if (!apiKey) return null;
+    return {
+      provider: 'zhipu',
+      apiKey,
+      baseUrl: process.env.ZHIPU_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4',
+      model: process.env.ZHIPU_MODEL || 'glm-4.6v-flash',
+      // 免费模型高峰期会 429，自动回退到稳定可用的 4V-Flash
+      fallbackModel: process.env.ZHIPU_FALLBACK_MODEL || 'glm-4v-flash',
     };
   }
 
@@ -84,48 +99,60 @@ export async function analyzeImage(filePath: string, userPrompt: string): Promis
     const mime = getMimeType(filePath);
     const dataUri = `data:${mime};base64,${base64}`;
 
-    const body = {
-      model: config.model,
-      messages: [
-        {
-          role: 'user' as const,
-          content: [
-            { type: 'image_url', image_url: { url: dataUri } },
-            { type: 'text', text: '请尽可能详细地描述这张图片的内容。' + (userPrompt ? `\n用户的问题: ${userPrompt}` : '') },
-          ],
-        },
-      ],
-      max_tokens: 4096,
-      temperature: 0,
+    const callModel = async (model: string) => {
+      const body = {
+        model,
+        messages: [
+          {
+            role: 'user' as const,
+            content: [
+              { type: 'image_url', image_url: { url: dataUri } },
+              { type: 'text', text: '请尽可能详细地描述这张图片的内容。' + (userPrompt ? `\n用户的问题: ${userPrompt}` : '') },
+            ],
+          },
+        ],
+        // GLM-4V-Flash 的 max_tokens 上限是 1024；其他模型用 4096
+        max_tokens: config.provider === 'zhipu' ? 1024 : 4096,
+        temperature: 0,
+      };
+
+      logger.info('Calling vision API', { provider: config.provider, model, filePath, size: imageData.length });
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 120_000);
+      try {
+        const res = await fetch(`${config.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${config.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+        const errText = res.ok ? '' : await res.text();
+        const data = res.ok ? (await res.json()) as any : null;
+        return { ok: res.ok, status: res.status, errText, text: data?.choices?.[0]?.message?.content || '' };
+      } finally {
+        clearTimeout(timer);
+      }
     };
 
-    logger.info('Calling vision API', { provider: config.provider, model: config.model, filePath, size: imageData.length });
+    let result = await callModel(config.model);
+    // 免费模型高峰期 429 / 服务端错误时，自动回退到备用模型
+    if (!result.ok && config.fallbackModel && config.fallbackModel !== config.model &&
+        (result.status === 429 || result.status >= 500)) {
+      logger.warn('Vision primary model unavailable, falling back', { primary: config.model, fallback: config.fallbackModel, status: result.status });
+      result = await callModel(config.fallbackModel);
+    }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120_000);
-
-    const res = await fetch(`${config.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${config.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      const errText = await res.text();
-      logger.error('Vision API error', { status: res.status, body: errText.slice(0, 500) });
+    if (!result.ok) {
+      logger.error('Vision API error', { status: result.status, body: result.errText.slice(0, 500) });
       return null;
     }
 
-    const data = (await res.json()) as any;
-    const text = data?.choices?.[0]?.message?.content || '';
-    logger.info('Vision API success', { textLength: text.length });
-    return text || null;
+    logger.info('Vision API success', { textLength: result.text.length });
+    return result.text || null;
   } catch (err: any) {
     if (err.name === 'AbortError') {
       logger.warn('Vision API timed out after 120s');
