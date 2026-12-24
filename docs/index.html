@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微信桥接 + 电脑管家 + Obsidian · 使用说明</title>
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--muted:#6e6e73;--accent:#0071e3;--border:rgba(0,0,0,.09)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.75}
+.wrap{max-width:860px;margin:0 auto;padding:32px 24px 64px}
+header{background:var(--card);border-bottom:1px solid var(--border);padding:20px 24px;position:sticky;top:0;z-index:5}
+header .inner{max-width:860px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+header h1{margin:0;font-size:18px;font-weight:600}
+header a{color:var(--accent);text-decoration:none;font-size:13px}
+h1{font-size:26px;letter-spacing:-.02em;margin:8px 0 16px}
+h2{font-size:20px;margin:40px 0 12px;padding-top:24px;border-top:1px solid var(--border);letter-spacing:-.01em}
+h3{font-size:16px;margin:24px 0 8px}
+p{margin:10px 0}
+code{font-family:"SF Mono","Cascadia Code",Consolas,monospace;font-size:.88em;background:rgba(118,118,128,.12);padding:2px 6px;border-radius:6px}
+pre{background:#17171c;color:#f5f5f7;padding:16px 18px;border-radius:14px;overflow:auto;font-size:13px;line-height:1.6}
+pre code{background:none;padding:0;color:inherit}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;background:var(--card);border-radius:14px;overflow:hidden}
+th,td{border-bottom:1px solid var(--border);padding:10px 14px;text-align:left;vertical-align:top}
+th{background:rgba(118,118,128,.08);font-size:12px;color:var(--muted);font-weight:600}
+tr:last-child td{border-bottom:none}
+blockquote{margin:12px 0;padding:10px 16px;border-left:3px solid var(--accent);background:rgba(0,113,227,.06);border-radius:0 12px 12px 0;color:#3a3a3c}
+figure{margin:18px 0;text-align:center}
+figure img{max-width:100%;border:1px solid var(--border);border-radius:16px;box-shadow:0 12px 36px rgba(0,0,0,.08)}
+figcaption{font-size:12px;color:var(--muted);margin-top:8px}
+hr{border:none;border-top:1px solid var(--border);margin:32px 0}
+a{color:var(--accent)}
+ul,ol{padding-left:22px;margin:10px 0}
+li{margin:4px 0}
+footer{text-align:center;color:var(--muted);font-size:12px;padding:24px}
+</style></head><body>
+<header><div class="inner"><h1>📘 使用说明 · 微信桥接 + 电脑管家 + Obsidian</h1><div><a href="https://github.com/LISHIFU2005/wechat-claude-code">GitHub 仓库</a> · <a href="https://github.com/LISHIFU2005/wechat-claude-code/blob/local-fork/docs/使用说明.md">Markdown 原稿</a></div></div></header>
+<div class="wrap">
+<h1>使用说明：从零把「微信桥接 + 电脑管家 + Obsidian」跑起来</h1>
+<blockquote>这份说明写给<strong>第一次接触的人</strong>（或者让 AI 助手照着做）。一步一步来，每一步都有验证方法。</blockquote>
+<blockquote>截图里的数据是演示用的假数据，界面和你实际跑起来的样子一样。</blockquote>
+<hr>
+<h2>0. 你需要准备什么</h2>
+<table><tr><th>东西</th><th>说明</th></tr><tr><td>Windows 10/11 电脑</td><td>本说明以 Windows 为例（macOS/Linux 也能跑，命令换成 <code>npm run daemon -- start</code>）</td></tr><tr><td>Node.js 18 以上</td><td>桥接本体是 Node 程序；官网 https://nodejs.org 下载 LTS 版</td></tr><tr><td>Python 3.10 以上</td><td>只有「电脑管家」面板需要（纯标准库，不用 pip 装东西）</td></tr><tr><td>Claude Code CLI</td><td>已安装并登录过（<code>claude</code> 命令能用）。也支持第三方 Anthropic 兼容 API（见第 2 步）</td></tr><tr><td>个人微信</td><td>用来扫码绑定，之后在微信里和它聊天</td></tr><tr><td>Obsidian</td><td>官网 https://obsidian.md 下载，用来打开知识库文件夹</td></tr></table>
+<hr>
+<h2>1. 安装微信桥接</h2>
+<p><strong>方式 A：直接克隆本仓库（含本机补丁 + 电脑管家）</strong></p>
+<pre><code>git clone -b local-fork https://github.com/LISHIFU2005/wechat-claude-code.git "$env:USERPROFILE\.claude\skills\wechat-claude-code"
+cd "$env:USERPROFILE\.claude\skills\wechat-claude-code"
+npm install
+npm run build</code></pre>
+<p><strong>方式 B：用上游原版（不含电脑管家）</strong></p>
+<pre><code>npx skills add Wechat-ggGitHub/wechat-claude-code</code></pre>
+<blockquote>上游地址：https://github.com/Wechat-ggGitHub/wechat-claude-code （MIT 协议，可自由修改再分发，保留原 LICENSE 即可）</blockquote>
+<hr>
+<h2>2. 配置大模型 API（二选一）</h2>
+<p><strong>方式 1：改配置文件</strong>（<code>%USERPROFILE%\.claude\settings.json</code> 的 <code>env</code> 块）：</p>
+<pre><code>{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "你的 API Key",
+    "ANTHROPIC_MODEL": "deepseek-flash",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "deepseek-flash"
+  }
+}</code></pre>
+<blockquote>换供应商（DeepSeek / 智谱 / 蚂蚁 MaaS 等）时，把 <code>ANTHROPIC_BASE_URL</code>、<code>ANTHROPIC_AUTH_TOKEN</code>、<code>ANTHROPIC_MODEL</code> 一起换掉。</blockquote>
+<blockquote>也可以参考仓库根目录的 <code>.env.example</code>、<code>switch_model.example.ps1</code>、<code>model-providers.example.json</code> 三个模板。</blockquote>
+<p><strong>方式 2：在电脑管家页面里填</strong>（推荐给新手）：见第 5 步的「🔑 大模型 API 密钥」卡片，粘贴 Key → 保存 → 测试 → 启用。</p>
+<hr>
+<h2>3. 扫码绑定微信</h2>
+<pre><code>cd "$env:USERPROFILE\.claude\skills\wechat-claude-code"
+npm run setup</code></pre>
+<p>终端会弹出一个二维码，用微信扫一下。绑定成功后，微信里会多出一个「好友」（机器人），给它发消息就是和电脑上的 Claude Code 聊天。</p>
+<hr>
+<h2>4. 启动微信桥接</h2>
+<p><strong>最简单（每次手动启动）：</strong></p>
+<pre><code>powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\wechat-claude-code\scripts\daemon.ps1" start
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\wechat-claude-code\scripts\daemon.ps1" status</code></pre>
+<p>看到 <code>Daemon: Running (PID: xxxx)</code> 就成功了。其它命令：<code>stop</code> / <code>restart</code> / <code>logs</code>。</p>
+<p><strong>开机自动启动（可选，进阶）：</strong> 本仓库 <code>scripts/</code> 里有三个计划任务脚本：</p>
+<ul><li><code>boot-launch.ps1</code> —— 开机免登录启动桥接（任务计划：触发器「启动时」，以 SYSTEM 或当前用户 S4U 运行）</li><li><code>logon-handoff.ps1</code> —— 登录后把桥接切到桌面会话（触发器「登录时」）</li><li><code>watchdog-silent.vbs</code> —— 看门狗，每 2 分钟检查一次，桥接挂了自动拉起</li></ul>
+<blockquote>不想折腾计划任务的话，把 <code>daemon.ps1 start</code> 放进「启动」文件夹（<code>Win+R</code> 输入 <code>shell:startup</code> 放一个快捷方式）也能实现开机自启。</blockquote>
+<hr>
+<h2>5. 打开电脑管家（可选）</h2>
+<ol><li>把本仓库的 <code>dashboard\</code> 整个文件夹复制到 <code>%USERPROFILE%\.wechat-claude-code\dashboard\</code>。</li><li>生成登录密码（打开 PowerShell 运行，把 <code>你的密码</code> 换成自己的）：</li></ol>
+<pre><code>python -c "import hashlib,base64,os,json; s=os.urandom(16); d=hashlib.pbkdf2_hmac('sha256', b'你的密码', s, 240000); print(json.dumps({'salt':base64.b64encode(s).decode(),'digest':base64.b64encode(d).decode(),'iterations':240000}))" &gt; "%USERPROFILE%\.wechat-claude-code\dashboard\auth.json"</code></pre>
+<ol><li>双击 <code>dashboard\start.cmd</code>（或运行 <code>launch.ps1</code>），浏览器打开 <code>http://127.0.0.1:18765/login.html</code>，输入刚才设的密码。</li></ol>
+<figure><img alt="登录页" src="images/01_login.png" loading="lazy"><figcaption>登录页</figcaption></figure>
+<p>登录后看到仪表盘首页：</p>
+<figure><img alt="仪表盘首页" src="images/02_dashboard_top.png" loading="lazy"><figcaption>仪表盘首页</figcaption></figure>
+<p><strong>板块可以自己定制</strong>：点顶部「🎛 自定义板块」，勾选想显示哪些；每张卡片标题右侧还有「隐藏」按钮；点「↩ 恢复原始状态」可以全部恢复并回到默认顺序。</p>
+<figure><img alt="自定义板块" src="images/03_customize.png" loading="lazy"><figcaption>自定义板块</figcaption></figure>
+<p><strong>完整对话存档</strong>：搜索、翻页，分页条有「首页 / 上一页 / 第几页（可直接输入页码回车跳转）/ 下一页 / 末页」。</p>
+<figure><img alt="对话存档" src="images/04_chat_archive.png" loading="lazy"><figcaption>对话存档</figcaption></figure>
+<p><strong>大模型 API 密钥</strong>：保存各家 Key → 点「测试连通性」→ 点「启用」写入 Claude Code 配置 → 点「重启微信桥接」生效。密钥只存在本机，页面只显示打码后的值。</p>
+<figure><img alt="API 密钥" src="images/05_model_config.png" loading="lazy"><figcaption>API 密钥</figcaption></figure>
+<p><strong>链接入库 Obsidian</strong>：把链接粘进去点提交，桥接会去解析并写成知识笔记（需要先把工作目录指到你的 Obsidian 库，见下一节）。</p>
+<figure><img alt="链接入库" src="images/06_ingest.png" loading="lazy"><figcaption>链接入库</figcaption></figure>
+<hr>
+<h2>6. 连接 Obsidian（让笔记自动写进知识库）</h2>
+<p>桥接本身不会「连」Obsidian 数据库——它的做法是：<strong>让 Claude Code 直接往你的 Obsidian 库文件夹里写 Markdown 文件</strong>。三步：</p>
+<ol><li><strong>准备库</strong>：用 Obsidian 打开一个文件夹作为库，比如 <code>D:\Obsidian\我的知识库</code>，里面建 <code>知识库\</code> 子文件夹（可以再分主题子文件夹，如 <code>知识库\AI与工具\</code>）。</li><li><strong>告诉桥接工作目录</strong>：编辑 <code>%USERPROFILE%\.wechat-claude-code\config.json</code>，把 <code>workingDirectory</code> 改成你的库路径：</li></ol>
+<p>   ```json</p>
+<p>   {</p>
+<p>     "workingDirectory": "D:\\Obsidian\\我的知识库",</p>
+<p>     "model": ""</p>
+<p>   }</p>
+<p>   ```</p>
+<p>   或者直接在微信里发 <code>/cwd D:\Obsidian\我的知识库</code> 切换当前会话的工作目录。</p>
+<ol><li><strong>开始用</strong>：</li></ol>
+<ul><li>微信里发一条链接（抖音 / YouTube / 微信公众号 / X），或者用电脑管家的「🔗 链接入库」卡片粘贴链接；</li><li>桥接把任务交给 Claude Code → 抓取内容 → 按笔记格式写 <code>.md</code> 文件到 <code>知识库\主题\</code> → 微信回复你「已入库：标题、主题、路径」；</li><li>回到 Obsidian 就能看到新笔记（如果开着 Obsidian 会自动刷新）。</li></ul>
+<blockquote>想让笔记有统一的标题格式和双链，可以在库里放一份说明文件（例如 CLAUDE.md）写清「标题 = 对象｜一句话结论【来源】，正文 8 段」之类的规则，Claude 每次写笔记都会照着做。</blockquote>
+<hr>
+<h2>7. 常见问题</h2>
+<ul><li><strong>微信没反应 / 桥接没起来</strong>：看 <code>%USERPROFILE%\.wechat-claude-code\logs\bridge-&lt;日期&gt;.log</code>；用 <code>daemon.ps1 status</code> 看进程在不在。</li><li><strong>机器人回复 401 / 余额不足</strong>：API Key 错了或没钱了，去第 2 步改配置或去电脑管家「API 密钥」卡片换 key。</li><li><strong>电脑管家打不开</strong>：确认 18765 端口没被别的程序占用；首次必须先生成 <code>auth.json</code>（第 5 步第 2 小步）。</li><li><strong>图片识别用不了</strong>：桥接的识图走 <code>ZHIPU_API_KEY</code> / <code>ZHIPU_MODEL</code> 环境变量（智谱视觉模型），没配也不影响文字聊天。</li><li><strong>想让 AI 帮你装</strong>：把本仓库链接发给 AI 助手，并说「按 docs/使用说明.md 一步一步帮我配置」即可；仓库里的 <code>README.md</code> 和本文件就是给 AI 读的操作手册。</li></ul>
+<hr>
+<p>*本说明对应仓库分支 <code>local-fork</code>，基于 Wechat-ggGitHub/wechat-claude-code（MIT）与 LISHIFU2005 的本地增强。*</p>
+
+</div>
+<footer>LISHIFU2005/wechat-claude-code · local-fork 分支 · 基于 Wechat-ggGitHub/wechat-claude-code（MIT）</footer>
+</body></html>
