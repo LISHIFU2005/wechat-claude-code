@@ -1,0 +1,8 @@
+{
+  "providers": [
+    { "id": "deepseek-official", "name": "DeepSeek 官方", "baseUrl": "https://api.deepseek.com/anthropic", "model": "deepseek-flash", "apiKey": "" },
+    { "id": "zhipu-bigmodel", "name": "智谱 BigModel", "baseUrl": "https://open.bigmodel.cn/api/anthropic", "model": "glm-5.3-flash", "apiKey": "" },
+    { "id": "any-openai-compatible", "name": "任意兼容供应商", "baseUrl": "https://your-provider.example/api", "model": "your-model-name", "apiKey": "" }
+  ],
+  "activeId": ""
+}

@@ -1,0 +1,1903 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🤖 Claude Code 微信桥接 · 实时仪表盘</title>
+<style>
+  /* ============================================================
+     Claude Code 电脑管家 · 重做版样式（参考：仪表盘四规则四组件 + Apple HIG + 大厂规范）
+     规则1 间距一套刻度：4/8/12/16/24/32，卡片之间 24
+     规则2 文字无衬线，数字等宽（tabular-nums）
+     规则3 灰阶分层（#f5f5f7 底 / 白卡 / 深灰文字）+ 单一强调色蓝 #0071e3
+     规则4 所有内容共用同一条左对齐边
+     ============================================================ */
+  :root {
+    --bg: #f5f5f7;
+    --bg-line: #e8e8ed;
+    --card: #ffffff;
+    --border: rgba(0, 0, 0, .09);
+    --border-strong: rgba(0, 0, 0, .16);
+    --text: #1d1d1f;
+    --text-2: #3a3a3c;
+    --muted: #6e6e73;
+    --accent: #0071e3;
+    --accent-soft: rgba(0, 113, 227, .10);
+    --green: #1f8a3b;
+    --orange: #b25000;
+    --red: #d70015;
+    --purple: #6e56cf;
+    --radius-card: 20px;
+    --radius-inner: 12px;
+    --gap: 24px;
+    --pad-card: 24px;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "SF Mono", "Cascadia Code", "Consolas", "Menlo", monospace;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { -webkit-font-smoothing: antialiased; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  body.apple-dark {
+    --bg: #0b0b0f;
+    --bg-line: #1c1c22;
+    --card: #17171c;
+    --border: rgba(255, 255, 255, .10);
+    --border-strong: rgba(255, 255, 255, .20);
+    --text: #f5f5f7;
+    --text-2: #d1d1d6;
+    --muted: #98989f;
+    --accent: #2997ff;
+    --accent-soft: rgba(41, 151, 255, .16);
+    --green: #30d158;
+    --orange: #ff9f0a;
+    --red: #ff453a;
+    --purple: #bf5af2;
+  }
+
+  /* ---------- 顶栏 ---------- */
+  .header {
+    position: sticky; top: 0; z-index: 20;
+    height: 64px;
+    padding: 0 32px;
+    display: flex; align-items: center; justify-content: space-between;
+    background: rgba(255, 255, 255, .78);
+    backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid var(--border);
+  }
+  body.apple-dark .header { background: rgba(18, 18, 23, .82); }
+  .header h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; display: flex; align-items: center; gap: 12px; }
+  .header-right { display: flex; align-items: center; gap: 16px; }
+  .header-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: var(--muted); flex: none; }
+  .status-dot.idle { background: var(--muted); animation: none; }
+  .status-dot.processing { background: var(--green); animation: pulse 2s infinite; }
+  .status-dot.error { background: var(--red); animation: none; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* ---------- 壳：侧边栏 + 主区 ---------- */
+  .container {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 24px 32px 48px;
+    display: grid;
+    grid-template-columns: 216px minmax(0, 1fr);
+    gap: 32px;
+    align-items: start;
+  }
+  .sidebar {
+    position: sticky; top: 88px;
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 12px 8px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+  }
+  .sidebar-title { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; padding: 8px 12px 8px; }
+  .side-item {
+    display: grid; grid-template-columns: 20px 1fr; align-items: center; column-gap: 12px;
+    padding: 8px 12px; border-radius: 10px;
+    color: var(--text-2); text-decoration: none; font-size: 13px; font-weight: 500;
+    cursor: pointer;
+  }
+  .side-item .ico { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; }
+  .side-item:hover { background: var(--accent-soft); color: var(--accent); }
+  .side-sep { height: 1px; background: var(--border); margin: 8px 12px; }
+  .side-item.muted-link { color: var(--muted); font-weight: 400; }
+  .main { min-width: 0; }
+  .layout-hint { font-size: 11px; color: var(--muted); text-align: right; margin: 0 4px 12px; }
+  .layout-hint b { color: var(--text-2); font-weight: 600; }
+  .layout-hint a { color: var(--accent); text-decoration: none; }
+
+  /* ---------- 卡片 ---------- */
+  #blocks { display: flex; flex-direction: column; gap: var(--gap); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    padding: var(--pad-card);
+    margin-bottom: 0;
+    box-shadow: none;
+  }
+  .card h2 {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 17px; font-weight: 600; letter-spacing: -.01em;
+    color: var(--text); text-transform: none; margin-bottom: 16px;
+  }
+  .card h2 .badge {
+    font-size: 11px; font-weight: 500; padding: 3px 10px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent); text-transform: none;
+  }
+  .badge.healthy { background: rgba(31, 138, 59, .12); color: var(--green); }
+  .badge.degraded { background: rgba(178, 80, 0, .12); color: var(--orange); }
+  .badge.down { background: rgba(215, 0, 21, .12); color: var(--red); }
+  .drag-handle {
+    cursor: grab; color: var(--border-strong); font-size: 14px; line-height: 1;
+    padding: 2px 4px 2px 0; user-select: none; transition: color .15s; letter-spacing: -2px;
+  }
+  .card:hover .drag-handle { color: var(--muted); }
+  .drag-handle:hover { color: var(--accent) !important; }
+  .drag-handle:active { cursor: grabbing; }
+  .card.dragging { opacity: .55; outline: 2px solid var(--accent); }
+  body.is-sorting { cursor: grabbing; }
+  body.is-sorting * { cursor: grabbing !important; }
+
+  /* ---------- 指标行（KPI） ---------- */
+  .status-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap); }
+  .status-row:empty { display: none; }
+  .stat {
+    background: var(--bg);
+    border-radius: var(--radius-inner);
+    padding: 20px;
+    text-align: left;
+    min-width: 0;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .stat .value {
+    font-size: 28px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15;
+    font-variant-numeric: tabular-nums; color: var(--text);
+    order: 1;
+  }
+  .stat .label { font-size: 12px; color: var(--muted); margin-top: 0; text-transform: none; letter-spacing: 0; font-weight: 500; order: 0; }
+  .stat .value.green { color: var(--green); }
+  .stat .value.blue { color: var(--accent); }
+  .stat .value.orange { color: var(--orange); }
+  .stat .value.red { color: var(--red); }
+  .stat .value.purple { color: var(--text); }
+
+  /* ---------- 健康/服务网格 ---------- */
+  .health-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; min-height: 96px; align-content: start; }
+  .health-item { background: var(--bg); border-radius: var(--radius-inner); padding: 16px; font-size: 13px; }
+  .health-item .h-label { color: var(--muted); font-size: 11px; margin-bottom: 6px; font-weight: 500; }
+  .health-item .h-value { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .health-item .h-sub { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  .disk-bar { height: 4px; background: var(--bg-line); border-radius: 999px; margin-top: 8px; overflow: hidden; }
+  .disk-bar-fill { height: 100%; border-radius: 999px; transition: width .5s; }
+  .disk-bar-fill.ok { background: var(--accent); }
+  .disk-bar-fill.warn { background: var(--orange); }
+  .disk-bar-fill.crit { background: var(--red); }
+
+  /* ---------- 实时内容 / 日志 ---------- */
+  .stream-content, .log-content, .handoff-lines {
+    background: var(--bg); border-radius: var(--radius-inner); padding: 16px;
+    font-family: var(--mono); font-size: 13px; line-height: 1.65;
+  }
+  .stream-content {
+    white-space: pre-wrap; word-break: break-word;
+    min-height: 180px; max-height: 60vh; height: 240px; overflow-y: auto;
+  }
+  .stream-content:empty::after { content: '⏳ 等待微信消息...'; color: var(--muted); font-style: italic; font-family: var(--font); }
+  .log-toolbar { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; flex-wrap: wrap; }
+  .log-toolbar select, .log-toolbar input {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 7px 12px; font-size: 13px; font-family: inherit;
+  }
+  .log-toolbar input { flex: 1; min-width: 150px; }
+  .log-content { min-height: 240px; max-height: 480px; overflow-y: auto; font-size: 12px; }
+  .log-content:empty::after { content: '选择日志文件查看内容'; color: var(--muted); font-style: italic; }
+  .handoff-lines { max-height: 150px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; }
+
+  /* ---------- 按钮 ---------- */
+  button, .btn-sm {
+    font-family: inherit; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--text);
+    border-radius: 999px; padding: 6px 14px; cursor: pointer; white-space: nowrap;
+    transition: background .15s ease, border-color .15s ease, color .15s ease;
+  }
+  button:hover, .btn-sm:hover { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button:disabled:hover { border-color: var(--border-strong); color: var(--text); }
+  .btn-continue { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-continue:hover { background: #0062c4; border-color: #0062c4; color: #fff; }
+  .btn-continue:disabled { background: var(--bg-line); border-color: var(--bg-line); color: var(--muted); }
+  .btn-optimize { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  .btn-optimize:hover { background: var(--accent-soft); color: var(--accent); }
+  #forceStopBtn { background: var(--red) !important; border-color: var(--red) !important; color: #fff !important; border-radius: 999px !important; padding: 8px 18px !important; font-size: 13px !important; }
+  #forceStopBtn:hover { filter: brightness(1.08); transform: none; }
+  #themeToggle { background: var(--card) !important; border: 1px solid var(--border-strong) !important; color: var(--text) !important; border-radius: 999px !important; padding: 7px 14px !important; font-size: 13px !important; }
+  #themeToggle:hover { border-color: var(--accent) !important; color: var(--accent) !important; }
+
+  /* ---------- 对话存档 ---------- */
+  .chat-toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+  .chat-search-wrap { position: relative; flex: 1; }
+  .chat-search-wrap .ico { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--muted); pointer-events: none; }
+  #chatSearch {
+    width: 100%; box-sizing: border-box;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; padding: 9px 12px 9px 34px; font-size: 13px; font-family: inherit;
+  }
+  #chatSearch:focus { outline: none; border-color: var(--accent); background: var(--card); }
+  .chat-list { list-style: none; max-height: 440px; overflow-y: auto; border-top: 1px solid var(--border); }
+  .chat-list li {
+    display: grid; grid-template-columns: auto auto 1fr; align-items: baseline; column-gap: 8px;
+    padding: 12px 4px; border-bottom: 1px solid var(--border);
+    font-size: 13px; cursor: pointer; transition: background .12s;
+  }
+  .chat-list li:hover { background: var(--bg); }
+  .chat-list li:last-child { border-bottom: none; }
+  .chat-role { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .chat-role.user { background: var(--accent-soft); color: var(--accent); }
+  .chat-role.assistant { background: var(--bg-line); color: var(--text-2); }
+  .chat-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chat-preview {
+    grid-column: 1 / -1; margin-top: 4px; color: var(--text-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .empty-state { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 14px; }
+  .empty-state .icon { font-size: 36px; display: block; margin-bottom: 8px; }
+
+  /* 分页条：首页 / 上一页 / 第 [n] / N 页 / 下一页 / 末页 */
+  .chat-pagination {
+    display: flex; justify-content: center; align-items: center; flex-wrap: wrap;
+    gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border);
+  }
+  .chat-pagination button { padding: 6px 12px; font-size: 12px; }
+  .chat-pagination .page-jump {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--muted); padding: 0 4px; font-variant-numeric: tabular-nums;
+  }
+  .chat-pagination .page-input {
+    width: 56px; text-align: center; font-family: var(--mono); font-size: 13px; font-weight: 600;
+    color: var(--text); background: var(--bg); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 5px 4px; font-variant-numeric: tabular-nums;
+  }
+  .chat-pagination .page-input:focus { outline: none; border-color: var(--accent); background: var(--card); }
+  .chat-pagination .page-total { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chat-pagination .page-btn-go { padding: 6px 12px; background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chat-pagination .page-btn-go:hover { background: #0062c4; border-color: #0062c4; color: #fff; }
+
+  /* ---------- 弹窗 ---------- */
+  .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 100; justify-content: center; align-items: center; padding: 24px; }
+  .modal-overlay.active { display: flex; }
+  .modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card); max-width: 720px; width: 100%; max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, .25); }
+  .modal-header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .modal-header h3 { font-size: 16px; font-weight: 600; margin: 0; }
+  .modal-close { padding: 4px 12px; font-size: 14px; }
+  .modal-body { padding: 24px; overflow-y: auto; flex: 1; white-space: pre-wrap; word-break: break-word; font-size: 14px; line-height: 1.75; color: var(--text-2); }
+  .optimize-overlay { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 200; justify-content: center; align-items: center; padding: 24px; }
+  .optimize-overlay.active { display: flex; }
+  .optimize-box { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 24px; max-width: 560px; width: 100%; }
+  .optimize-box h3 { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+  .optimize-box .proj-context { font-size: 12px; color: var(--muted); background: var(--bg); border-radius: var(--radius-inner); padding: 12px; margin-bottom: 16px; max-height: 120px; overflow-y: auto; line-height: 1.6; }
+  .optimize-box textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-inner); padding: 12px; font-size: 13px; font-family: inherit; resize: vertical; min-height: 88px; }
+  .optimize-box textarea:focus { outline: none; border-color: var(--accent); }
+  .optimize-actions { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
+  .btn-cancel { background: var(--bg); border-color: var(--border-strong); color: var(--text); }
+  .btn-generate { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-generate:hover { background: #0062c4; }
+  .btn-push-wx { background: var(--green); border-color: var(--green); color: #fff; }
+  .btn-push-wx:hover { filter: brightness(1.08); }
+
+  /* ---------- 项目表 ---------- */
+  .project-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .project-table th, .project-table td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+  .project-table th { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: none; letter-spacing: .02em; background: transparent; padding-top: 4px; }
+  .project-table tr:last-child td { border-bottom: none; }
+  .project-table tr:hover td { background: var(--bg); }
+  .token-bar-wrap { display: flex; align-items: center; gap: 8px; }
+  .token-bar-bg { flex: 1; height: 4px; background: var(--bg-line); border-radius: 999px; overflow: hidden; min-width: 50px; }
+  .token-bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+  .token-num { font-size: 12px; font-weight: 600; color: var(--text); min-width: 45px; text-align: right; font-variant-numeric: tabular-nums; }
+  .status-badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .status-completed { background: rgba(31, 138, 59, .12); color: var(--green); }
+  .status-in_progress { background: var(--accent-soft); color: var(--accent); }
+  .status-pending { background: rgba(178, 80, 0, .12); color: var(--orange); }
+  .project-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+  .project-toolbar-note { color: var(--muted); font-size: 12px; line-height: 1.6; }
+  .project-discovery-title { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .project-discovery { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+  .project-local-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-inner); background: var(--bg); }
+  .project-local-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .project-local-path { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 230px; margin-top: 4px; font-family: var(--mono); }
+  .project-local-purpose { color: var(--text-2); opacity: .8; font-size: 11px; line-height: 1.45; margin-top: 4px; }
+  .project-date { color: var(--muted); font-size: 10px; font-weight: 400; margin-top: 4px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+  .project-status-select { width: 100%; border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 10px; color: var(--text); background: var(--card); font-size: 11px; font-family: inherit; }
+
+  /* ---------- 大模型 API 密钥卡片 ---------- */
+  .mc-row { border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 12px; background: var(--bg); }
+  .mc-row-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .mc-name { font-size: 14px; font-weight: 600; }
+  .mc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .mc-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); font-weight: 500; }
+  .mc-input { width: 100%; box-sizing: border-box; background: var(--card); color: var(--text); border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 10px; font-size: 12px; font-family: var(--mono); }
+  .mc-input:focus { outline: none; border-color: var(--accent); }
+  .mc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  .mc-result { font-size: 12px; color: var(--muted); }
+  .mc-new-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .mc-btn-gray { background: var(--bg) !important; color: var(--text) !important; }
+
+  /* ---------- 板块自定义（隐藏/恢复） ---------- */
+  .card.card-hidden { display: none !important; }
+  .card-hide-btn {
+    margin-left: auto; padding: 3px 10px; font-size: 11px; font-weight: 500;
+    border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted);
+  }
+  .card-hide-btn:hover { color: var(--red); border-color: var(--red); }
+  .card h2 .card-hide-btn + .badge { margin-left: 0; }
+  .customize-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .customize-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .customize-panel {
+    display: none; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card);
+    padding: 16px 20px; margin-bottom: var(--gap);
+  }
+  .customize-panel.open { display: block; }
+  .customize-panel h3 { font-size: 13px; font-weight: 600; margin-bottom: 12px; color: var(--text); }
+  .customize-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; }
+  .customize-item { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; padding: 4px 0; }
+  .customize-item input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .customize-panel .tip { font-size: 11px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
+  .side-item.side-hidden { display: none; }
+
+  /* ---------- 页脚 ---------- */
+  .footer { text-align: center; color: var(--muted); font-size: 11px; padding: 16px 24px 32px; }
+  .footer span { margin: 0 8px; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  #card-logs, #card-handoff { display: none !important; }
+
+  /* ---------- 项目表横向滚动容器 ---------- */
+  .project-table-wrap { overflow-x: auto; margin-top: 12px; min-height: 150px; -webkit-overflow-scrolling: touch; }
+
+  /* ---------- 响应式 ---------- */
+  @media (max-width: 960px) {
+    .container { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px 16px 40px; }
+    .sidebar { position: static; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; padding: 8px; gap: 4px; border-radius: 16px; scrollbar-width: none; min-width: 0; max-width: 100%; }
+    .sidebar::-webkit-scrollbar { display: none; }
+    .sidebar-title, .side-sep, .side-item.muted-link { display: none; }
+    .side-item { padding: 6px 10px; white-space: nowrap; flex: none; font-size: 12px; }
+    .status-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  }
+  @media (max-width: 650px) {
+    .header { padding: 0 16px; }
+    .header h1 { font-size: 16px; }
+    .card { padding: 18px; border-radius: 16px; }
+    .mc-grid, .mc-new-grid { grid-template-columns: 1fr; }
+    .status-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>
+    <span class="status-dot" id="statusDot"></span>
+    <span>Claude Code 微信桥接</span>
+  </h1>
+  <div class="header-right">
+    <button id="themeToggle" onclick="toggleTheme()">☀️ 浅色</button>
+    <button id="forceStopBtn" onclick="forceStop()">⏹ 强制停止</button>
+    <div class="header-meta">
+      刷新 <span id="refreshCount">0</span> 次 · 最后更新 <span id="lastUpdate">--</span>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-title">导航</div>
+    <a class="side-item" onclick="scrollToCard('card-health')"><span class="ico">💾</span><span>存储空间</span></a>
+    <a class="side-item" onclick="scrollToCard('card-system-overview')"><span class="ico">📊</span><span>系统总览</span></a>
+    <a class="side-item" onclick="scrollToCard('card-services')"><span class="ico">🔌</span><span>服务与连接</span></a>
+    <a class="side-item" onclick="scrollToCard('card-activity')"><span class="ico">📈</span><span>今日活动</span></a>
+    <a class="side-item" onclick="scrollToCard('card-deskmon')"><span class="ico">🛡️</span><span>桌面安全</span></a>
+    <a class="side-item" onclick="scrollToCard('card-ingest')"><span class="ico">🔗</span><span>链接入库</span></a>
+    <a class="side-item" onclick="scrollToCard('card-model-config')"><span class="ico">🔑</span><span>API 密钥</span></a>
+    <a class="side-item" onclick="scrollToCard('card-projects')"><span class="ico">📋</span><span>项目管理</span></a>
+    <a class="side-item" onclick="scrollToCard('card-status')"><span class="ico">📡</span><span>实时状态</span></a>
+    <a class="side-item" onclick="scrollToCard('card-stream')"><span class="ico">🔴</span><span>实时生成</span></a>
+    <a class="side-item" onclick="scrollToCard('card-chat')"><span class="ico">💬</span><span>对话存档</span></a>
+    <div class="side-sep"></div>
+    <a class="side-item muted-link" onclick="window.scrollTo({top:0,behavior:'smooth'})"><span class="ico">⬆</span><span>返回顶部</span></a>
+  </aside>
+
+  <div class="main">
+  <div class="layout-hint">🧩 按住每块标题左侧的 <b>⠿</b> 可上下拖动，调整板块顺序（自动记住）· <a href="#" onclick="resetLayout();return false;" style="color:var(--blue);text-decoration:none;">恢复默认顺序</a></div>
+
+  <div class="customize-bar">
+    <div class="customize-actions">
+      <button id="customizeToggle" onclick="toggleCustomizePanel()">🎛 自定义板块</button>
+      <button onclick="restoreOriginalLayout()">↩ 恢复原始状态</button>
+    </div>
+  </div>
+  <div class="customize-panel" id="customizePanel">
+    <h3>勾选要显示的板块（取消勾选 = 隐藏，随时可以勾回来）</h3>
+    <div class="customize-grid" id="customizeGrid"></div>
+    <div class="tip">拖动标题左侧的 ⠿ 可以调整上下顺序；「恢复原始状态」= 全部板块都显示 + 回到默认顺序。设置只保存在这台电脑的浏览器里。</div>
+  </div>
+
+  <div id="blocks">
+
+  <!-- Storage (former Health Monitor) -->
+  <div class="card" id="card-health">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>💾 存储空间 <span class="badge" id="healthBadge">--</span></h2>
+    <div class="health-grid" id="healthGrid"></div>
+  </div>
+
+  <!-- Apple-style system overview -->
+  <div class="card" id="card-system-overview">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>系统总览 <span class="badge" id="systemUpdated">实时</span></h2>
+    <div class="status-row">
+      <div class="stat"><div class="value blue" id="systemCpu">--</div><div class="label">CPU 使用率</div></div>
+      <div class="stat"><div class="value purple" id="systemMemory">--</div><div class="label">内存使用率</div></div>
+      <div class="stat"><div class="value green" id="systemUptime">--</div><div class="label">系统运行时间</div></div>
+      <div class="stat"><div class="value orange" id="systemProcesses">--</div><div class="label">进程数量</div></div>
+    </div>
+    <div id="systemDisks" class="health-grid" style="margin-top:12px;"></div>
+  </div>
+
+  <!-- Services and ports -->
+  <div class="card wide" id="card-services">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>服务与连接 <span class="badge" id="servicesBadge">--</span></h2>
+    <div class="health-grid" id="serviceGrid"></div>
+  </div>
+
+  <!-- Daily activity -->
+  <div class="card wide" id="card-activity">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>今日活动摘要 <span class="badge" id="activityBadge">--</span></h2>
+    <div class="status-row">
+      <div class="stat"><div class="value blue" id="activityMessages">--</div><div class="label">归档消息</div></div>
+      <div class="stat"><div class="value orange" id="activityErrors">--</div><div class="label">今日错误</div></div>
+      <div class="stat"><div class="value green" id="activityLogs">--</div><div class="label">日志大小</div></div>
+      <div class="stat"><div class="value" id="activityLast">--</div><div class="label">最后消息</div></div>
+    </div>
+    <div id="activityHint" style="color:var(--muted);font-size:12px;margin-top:12px;"></div>
+  </div>
+
+  <!-- Deskmon desktop security monitor -->
+  <div class="card" id="card-deskmon">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>🛡️ 桌面安全监控 <span class="badge" id="deskmonBadge">读取中</span>
+      <span id="deskmonUpdated" style="font-weight:400;color:var(--muted);font-size:11px;margin-left:8px;"></span></h2>
+    <div class="status-row" id="deskmonStats">
+      <div class="stat"><div class="value" id="deskmonMonitor">--</div><div class="label">监控进程</div></div>
+      <div class="stat"><div class="value" id="deskmonController">--</div><div class="label">控制器</div></div>
+      <div class="stat"><div class="value blue" id="deskmonRisk">--</div><div class="label">最高风险</div></div>
+      <div class="stat"><div class="value orange" id="deskmonEvents">0</div><div class="label">近24小时事件</div></div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;">
+      <button class="btn-sm btn-continue" onclick="deskmonAction('start')">▶ 开始监控</button>
+      <button class="btn-sm" onclick="deskmonAction('stop')">⏹ 停止监控</button>
+      <button class="btn-sm" onclick="deskmonAction('repair')">🧹 修复陈旧状态</button>
+      <button class="btn-sm" onclick="deskmonAction('cleanup')">🗑 清理存储</button>
+      <button class="btn-sm" onclick="deskmonAction('start-controller')">⚙ 启动控制器</button>
+    </div>
+    <div id="deskmonStorage" style="font-size:12px;color:var(--muted);"></div>
+    <div id="deskmonEventsList" style="max-height:180px;overflow:auto;margin-top:8px;font-size:12px;"></div>
+    <img id="deskmonShot" style="display:none;width:100%;max-height:260px;object-fit:contain;background:var(--bg);border-radius:6px;margin-top:10px;" alt="最新安全截图" />
+  </div>
+
+  <!-- Link Ingest -->
+  <div class="card wide" id="card-ingest">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>🔗 链接入库 Obsidian <span class="badge" id="ingestBadge">NEW</span></h2>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6;">
+      把链接粘进来点提交：Claude 会解析内容、按规范写成知识笔记存进 Obsidian 视频知识库，并通过微信回你。
+      支持：YouTube · 抖音 · 微信公众号 · X/Twitter（一行一个，可多行）
+    </div>
+    <textarea id="ingestInput" rows="3" placeholder="https://www.youtube.com/watch?v=..."
+      style="width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:13px;resize:vertical;"></textarea>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+      <button class="btn-sm btn-continue" id="ingestBtn" onclick="submitLinks()">📥 提交入库</button>
+      <span id="ingestStatus" style="font-size:12px;color:var(--muted);"></span>
+    </div>
+  </div>
+
+  <!-- Model API Key Config -->
+  <div class="card wide" id="card-model-config">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>🔑 大模型 API 密钥 <span class="badge" id="modelConfigBadge">读取中</span>
+      <button onclick="restartBridgeFromDashboard()" style="margin-left:auto;font-size:11px;padding:3px 10px;background:var(--border);color:var(--text);border:none;border-radius:4px;cursor:pointer;">🔄 重启微信桥接</button>
+    </h2>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.6;">
+      在这里管理各家大模型的 API 密钥：保存后点「测试」验证连通性；点「启用」把密钥、Base URL、模型一键写入 Claude Code 配置（settings.json + 环境变量 + 模型切换器，改前自动备份）；再点「重启微信桥接」生效。密钥只保存在本机，页面只显示打码后的值。
+    </div>
+    <div id="modelConfigList"><div style="color:var(--muted);font-size:12px;">加载中...</div></div>
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+      <div style="font-size:13px;font-weight:600;margin-bottom:10px;">➕ 添加供应商</div>
+      <div class="mc-new-grid">
+        <label class="mc-field">名称<input class="mc-input" id="mcNewName" placeholder="例如 智谱 BigModel"></label>
+        <label class="mc-field">Base URL<input class="mc-input" id="mcNewBase" placeholder="https://open.bigmodel.cn/api/anthropic"></label>
+        <label class="mc-field">模型名<input class="mc-input" id="mcNewModel" placeholder="glm-5.3-flash"></label>
+        <label class="mc-field">API Key<input class="mc-input" id="mcNewKey" type="password" autocomplete="off" placeholder="粘贴密钥，只保存在本机"></label>
+      </div>
+      <button class="btn-sm btn-continue" onclick="addModelProvider()">保存新供应商</button>
+    </div>
+    <div id="modelConfigStatus" style="font-size:12px;color:var(--muted);margin-top:12px;"></div>
+  </div>
+
+  <!-- Project Tracker -->
+  <div class="card" id="card-projects">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>📋 项目管理 <span class="badge" id="projectSummary">--</span>
+      <span id="projectUpdated" style="font-weight:400;color:var(--muted);font-size:11px;margin-left:8px;"></span>
+      <button onclick="refreshProjects(true)" style="margin-left:auto;font-size:11px;padding:3px 10px;background:var(--border);color:var(--text);border:none;border-radius:4px;cursor:pointer;">🔄 刷新</button>
+    </h2>
+    <div class="status-row" id="projectStats"></div>
+    <div class="project-toolbar">
+      <div class="project-toolbar-note">已追踪项目来自项目记录；本地发现项目来自电脑上的真实文件夹。加入追踪后才会出现在继续任务列表。</div>
+      <button class="btn-sm btn-continue" onclick="refreshProjects(true)">🔎 重新发现本地项目</button>
+    </div>
+    <div class="project-table-wrap">
+      <table class="project-table">
+        <thead><tr>
+          <th>#</th><th>项目名称</th><th>描述</th><th>Token 消耗</th><th>状态</th><th>操作</th>
+        </tr></thead>
+        <tbody id="projectTableBody"><tr><td colspan="6" style="text-align:center;color:var(--muted);">加载中...</td></tr></tbody>
+      </table>
+    </div>
+    <div class="project-discovery-title">📁 本地发现的项目目录 <span id="localProjectCount" class="badge">--</span></div>
+    <div class="project-discovery" id="localProjectList"><div style="color:var(--muted);font-size:12px;">正在扫描允许的项目目录...</div></div>
+  </div>
+
+  <!-- Status -->
+  <div class="card" id="card-status">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>📊 实时状态</h2>
+    <div class="status-row">
+      <div class="stat">
+        <div class="value" id="daemonStatus">--</div>
+        <div class="label">守护进程</div>
+      </div>
+      <div class="stat">
+        <div class="value" id="sessionState">--</div>
+        <div class="label">会话状态</div>
+      </div>
+      <div class="stat">
+        <div class="value blue" id="streamChars">0</div>
+        <div class="label">已生成字符</div>
+      </div>
+      <div class="stat">
+        <div class="value orange" id="historyCount">0</div>
+        <div class="label">历史消息</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Stream -->
+  <div class="card" id="card-stream">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>🔴 实时生成内容 <span id="streamBadge" style="font-size:11px;background:var(--border);padding:2px 8px;border-radius:4px;">空闲</span></h2>
+    <div class="stream-content" id="streamContent"></div>
+  </div>
+
+  <!-- Log Viewer -->
+  <div class="card" id="card-logs">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>📋 实时运行日志 <span class="badge" id="logInfo">--</span>
+      <span style="font-weight:400;color:var(--muted);font-size:12px">自动跟踪最新日志 · 每 2 秒刷新</span></h2>
+    <div class="log-toolbar">
+      <select id="logSelect" onchange="loadLog()">
+        <option value="">-- 选择日志 --</option>
+      </select>
+      <input type="text" id="logSearch" placeholder="搜索关键词 (回车筛选)" onkeydown="if(event.key==='Enter')loadLog()" />
+      <button onclick="loadLog()">🔍 加载</button>
+      <label style="font-size:12px;color:var(--muted);cursor:pointer;margin-left:4px;">
+        <input type="checkbox" id="logAutoRefresh" checked onchange="toggleLogAutoRefresh()" /> 实时
+      </label>
+      <span style="font-size:11px;color:var(--muted);">默认最近 500 行</span>
+    </div>
+    <div class="log-content" id="logContent"></div>
+  </div>
+
+  <!-- Handoff Log -->
+  <div class="card" id="card-handoff">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>🔄 交接日志 <span style="font-weight:400;color:var(--muted);font-size:12px">程序自己的巡检记录，不用管它</span></h2>
+    <div style="font-size:11px;color:var(--muted);margin:2px 0 8px;line-height:1.6;">
+      <b>这是什么：</b>每 30 分钟自动跑一次的「交接检查」—— 确认 Claude Code 和微信桥接还挂在同一个会话上，
+      没掉线就记一句「无需处理」。<b>这不是你跟 Claude 的聊天记录</b>，是给程序自己看的运维流水，看不懂很正常，忽略即可。
+    </div>
+    <div class="handoff-lines" id="handoffLines">--</div>
+  </div>
+
+  <!-- Recent Chat History -->
+  <div class="card" id="card-chat">
+    <h2><span class="drag-handle" title="按住拖动排序">⠿</span>💬 完整对话存档 <span class="badge" id="archiveBadge">永久保存中</span>
+      <span style="font-weight:400;color:var(--muted);font-size:12px">共 <span id="totalMsgCount">0</span> 条<span id="archiveNote"></span></span>
+      <button onclick="exportChat()" style="margin-left:auto;">💾 导出全部</button>
+    </h2>
+    <div class="chat-toolbar">
+      <div class="chat-search-wrap">
+        <span class="ico">🔍</span>
+        <input type="text" id="chatSearch" placeholder="搜索聊天内容..." oninput="chatPage=0;renderChatPage()" />
+      </div>
+    </div>
+    <ul class="chat-list" id="chatList"></ul>
+    <div class="chat-pagination" id="chatPagination"></div>
+  </div>
+
+  </div><!-- /#blocks -->
+  </div><!-- /.main -->
+
+  <!-- Chat Detail Modal -->
+  <div class="modal-overlay" id="chatModal" onclick="if(event.target===this)closeChatModal()">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modalTitle">对话详情</h3>
+        <button class="modal-close" onclick="closeChatModal()">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Optimize Dialog -->
+  <div class="optimize-overlay" id="optimizeOverlay" onclick="if(event.target===this)closeOptimize()">
+    <div class="optimize-box">
+      <h3>⚡ 继续优化项目</h3>
+      <div class="proj-context" id="optimizeContext"></div>
+      <textarea id="optimizeInput" placeholder="输入你的优化需求，比如：把日志搜索改成正则、加导出 CSV、支持多账户切换"></textarea>
+      <div class="optimize-actions">
+        <button class="btn-cancel" onclick="closeOptimize()">取消</button>
+        <button class="btn-generate" onclick="generateOptimizePrompt()">📋 复制提示词</button>
+        <button class="btn-push-wx" onclick="pushToWechat()">💬 推送到微信</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="footer">
+  <span>数据来源：实时输出 + 桥接日志 + 对话存档</span>
+  <span>|</span>
+  <span>刷新频率：状态 1 秒 · 健康检查 5 秒 · 日志 2 秒</span>
+  <span>|</span>
+  <span id="connectionState">● 已连接</span>
+</div>
+
+<script>
+const API = '/api';
+let refreshCount = 0;
+
+// 只有内容真变了才写 DOM —— 避免每秒无意义重排造成页面"来回乱跳"
+function setTextIfChanged(el, text) {
+  if (!el) return false;
+  const t = text === null || text === undefined ? '' : String(text);
+  if (el.textContent === t) return false;
+  el.textContent = t;
+  return true;
+}
+function setHtmlIfChanged(el, html) {
+  if (!el) return false;
+  if (el.innerHTML === html) return false;
+  el.innerHTML = html;
+  return true;
+}
+let allChatHistory = [];
+let archiveHistory = [];   // 永久归档（服务端 chat_archive.jsonl）
+let archiveTotal = 0;
+let chatPageSize = 20;
+let chatPage = 0;
+
+// === 永久归档合并 ===
+// session.json 的 chatHistory 被 maxHistoryLength 截断到 100 条，
+// 服务端会把每条消息增量写入 chat_archive.jsonl，这里把两份合并显示。
+function mergeHistory(archive, live) {
+  const seen = new Set();
+  const out = [];
+  const push = function(m) {
+    if (!m) return;
+    const k = String(m.timestamp || '') + '|' + String(m.role || '') + '|' + String(m.content || '').slice(0, 120);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(m);
+  };
+  (archive || []).forEach(push);
+  (live || []).forEach(push);
+  out.sort(function(a, b) {
+    return (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0);
+  });
+  return out;
+}
+
+async function refreshArchive() {
+  try {
+    const data = await fetchJSON('/chat-archive');
+    if (!data) return;
+    archiveTotal = data.total || 0;
+    archiveHistory = data.messages || [];
+    const merged = mergeHistory(archiveHistory, allChatHistory);
+    if (JSON.stringify(merged) !== JSON.stringify(allChatHistory)) {
+      allChatHistory = merged;
+      renderChatPage();
+    }
+    updateArchiveBadge();
+  } catch (e) { /* 归档不可用时静默，不影响主流程 */ }
+}
+
+function updateArchiveBadge() {
+  const badge = document.getElementById('archiveBadge');
+  const note = document.getElementById('archiveNote');
+  if (badge) {
+    badge.textContent = '永久保存 ' + archiveTotal + ' 条';
+    badge.style.background = 'rgba(63,185,80,0.15)';
+    badge.style.color = 'var(--green)';
+  }
+  if (note) {
+    note.textContent = archiveTotal > allChatHistory.length
+      ? ' · 归档 ' + archiveTotal + ' 条' : '';
+  }
+}
+
+async function exportChat() {
+  const btn = event && event.target;
+  if (btn) btn.textContent = '⏳ 导出中...';
+  try {
+    const r = await fetchJSON('/chat-export');
+    if (r && r.ok) {
+      alert('已导出全部对话（' + archiveTotal + ' 条）到：\n' + r.file);
+    } else {
+      alert('导出失败');
+    }
+  } catch (e) { alert('导出失败: ' + e.message); }
+  if (btn) btn.textContent = '💾 导出全部';
+}
+
+// === Chat Modal ===
+function openChatModal(index) {
+  const msg = allChatHistory[index];
+  if (!msg) return;
+  const role = msg.role === 'user' ? '👤 用户' : '🤖 Claude';
+  const time = new Date(msg.timestamp).toLocaleString('zh-CN');
+  document.getElementById('modalTitle').textContent = `${role} · ${time}`;
+  document.getElementById('modalBody').textContent = msg.content || '(空内容)';
+  document.getElementById('chatModal').classList.add('active');
+}
+
+function closeChatModal() {
+  document.getElementById('chatModal').classList.remove('active');
+}
+
+var chatTotalPages = 1;
+
+function chatGoPage(p) {
+  if (isNaN(p)) return;
+  var total = Math.max(1, chatTotalPages);
+  p = Math.min(total, Math.max(1, Math.round(p)));
+  chatPage = p - 1;
+  renderChatPage();
+}
+
+function chatJumpInput() {
+  var el = document.getElementById('chatPageInput');
+  if (!el) return;
+  chatGoPage(parseInt(el.value, 10));
+}
+
+function renderChatPage() {
+  var searchText = (document.getElementById('chatSearch').value || '').toLowerCase();
+  var filtered = allChatHistory;
+  if (searchText) {
+    filtered = allChatHistory.filter(function(msg) {
+      return (msg.content || '').toLowerCase().indexOf(searchText) >= 0;
+    });
+  }
+  var totalPages = Math.ceil(filtered.length / chatPageSize);
+  chatTotalPages = totalPages;
+  if (totalPages < 1) totalPages = 0;
+  if (chatPage >= totalPages) chatPage = Math.max(0, totalPages - 1);
+  if (chatPage < 0) chatPage = 0;
+  var start = chatPage * chatPageSize;
+  var pageItems = filtered.slice(start, start + chatPageSize);
+
+  var chatList = document.getElementById('chatList');
+  chatList.innerHTML = pageItems.map(function(msg, i) {
+    var realIndexInAll = allChatHistory.indexOf(msg);
+    return '<li onclick="openChatModal(' + realIndexInAll + ')">' +
+      '<span class="chat-role ' + msg.role + '">' + (msg.role === 'user' ? '👤 你' : '🤖 Claude') + '</span>' +
+      '<span class="chat-time">' + formatTime(msg.timestamp) + '</span>' +
+      '<div class="chat-preview">' + escapeHtml((msg.content || '').slice(0, 150)) + '</div>' +
+    '</li>';
+  }).join('');
+
+  if (filtered.length === 0) {
+    chatList.innerHTML = '<div class="empty-state"><span class="icon">' + (searchText ? '🔍' : '💬') + '</span>' + (searchText ? '没有匹配的对话' : '还没有对话') + '</div>';
+  }
+
+  document.getElementById('totalMsgCount').textContent = searchText ? filtered.length + ' / ' + allChatHistory.length : allChatHistory.length;
+
+  var pagination = document.getElementById('chatPagination');
+  if (totalPages <= 1) {
+    pagination.innerHTML = '';
+    return;
+  }
+  var cur = chatPage + 1;
+  var first = cur === 1;
+  var last = cur === totalPages;
+  pagination.innerHTML =
+    '<button class="page-btn" onclick="chatGoPage(1)"' + (first ? ' disabled' : '') + '>⏮ 首页</button>' +
+    '<button class="page-btn" onclick="chatGoPage(' + (cur - 1) + ')"' + (first ? ' disabled' : '') + '>◀ 上一页</button>' +
+    '<span class="page-jump">第 <input id="chatPageInput" class="page-input" type="text" inputmode="numeric" value="' + cur + '" ' +
+      'onkeydown="if(event.key===\'Enter\'){chatJumpInput();}" onblur="chatJumpInput()" title="输入页码后按回车跳转"> / <span class="page-total">' + totalPages + ' 页</span></span>' +
+    '<button class="page-btn page-btn-go" onclick="chatJumpInput()">跳转</button>' +
+    '<button class="page-btn" onclick="chatGoPage(' + (cur + 1) + ')"' + (last ? ' disabled' : '') + '>下一页 ▶</button>' +
+    '<button class="page-btn" onclick="chatGoPage(' + totalPages + ')"' + (last ? ' disabled' : '') + '>末页 ⏭</button>';
+}
+
+function scrollToCard(id) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function forceStop() {
+  if (!confirm('确定要强制停止当前任务吗？\n\n会立即终止正在运行的 Claude/脚本，并重启桥接。')) return;
+  const btn = document.getElementById('forceStopBtn');
+  btn.disabled = true;
+  btn.textContent = '⏹ 正在停止...';
+  btn.style.opacity = '0.7';
+  try {
+    const res = await fetch('/api/stop', { method: 'POST' });
+    const data = await res.json();
+    if (data.ok) {
+      btn.textContent = data.method === 'control' ? '✅ 已停止' : '✅ 已强制停止并重启';
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.style.opacity = '1';
+        btn.textContent = '⏹ 强制停止';
+      }, 3500);
+    } else {
+      alert('停止失败: ' + (data.error || '未知错误'));
+      btn.disabled = false;
+      btn.style.opacity = '1';
+      btn.textContent = '⏹ 强制停止';
+    }
+  } catch (e) {
+    alert('停止失败: ' + e);
+    btn.disabled = false;
+    btn.style.opacity = '1';
+    btn.textContent = '⏹ 强制停止';
+  }
+}
+
+async function fetchJSON(path) {
+  try {
+    const res = await fetch(`${API}${path}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch { return null; }
+}
+
+function formatUptime(seconds) {
+  if (!seconds && seconds !== 0) return '--';
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  return days ? `${days}天 ${hours}小时` : `${hours}小时 ${Math.floor((seconds % 3600) / 60)}分钟`;
+}
+
+function toggleTheme() {
+  const dark = document.body.classList.toggle('apple-dark');
+  try { localStorage.setItem('wechat-dashboard.theme', dark ? 'dark' : 'light'); } catch (e) {}
+  const button = document.getElementById('themeToggle');
+  if (button) button.textContent = dark ? '🌙 深色' : '☀️ 浅色';
+}
+
+function loadTheme() {
+  let dark = false;
+  try { dark = localStorage.getItem('wechat-dashboard.theme') === 'dark'; } catch (e) {}
+  if (dark) document.body.classList.add('apple-dark');
+  const button = document.getElementById('themeToggle');
+  if (button) button.textContent = dark ? '🌙 深色' : '☀️ 浅色';
+}
+
+async function refreshSystem() {
+  const data = await fetchJSON('/system');
+  if (!data) return;
+  setTextIfChanged(document.getElementById('systemCpu'), data.cpu_percent == null ? '--' : data.cpu_percent + '%');
+  setTextIfChanged(document.getElementById('systemMemory'), data.memory && data.memory.percent != null ? data.memory.percent + '%' : '--');
+  setTextIfChanged(document.getElementById('systemUptime'), formatUptime(data.uptime_seconds));
+  setTextIfChanged(document.getElementById('systemProcesses'), data.process_count == null ? '--' : String(data.process_count));
+  const disks = (data.disks || []).map(d => `<div class="health-item"><div class="h-label">${escapeHtml(d.mount)} 磁盘</div><div class="h-value">${d.free_gb} GB 可用</div><div class="h-sub">${d.used_gb} / ${d.total_gb} GB · ${d.percent}%</div><div class="disk-bar"><div class="disk-bar-fill ${diskClass(d.percent)}" style="width:${d.percent}%"></div></div></div>`).join('');
+  setHtmlIfChanged(document.getElementById('systemDisks'), disks || '<div class="muted">无法读取磁盘信息</div>');
+  const portNames = {'18765':'主仪表盘','8788':'微信桥接','8798':'独立 deskmon','8766':'解锁服务'};
+  const portSubs = {'8788':'微信桥接守护进程'};
+  const ports = Object.entries(data.ports || {});
+  const online = ports.filter(([_, ok]) => ok).length;
+  setTextIfChanged(document.getElementById('servicesBadge'), `${online}/${ports.length} 在线`);
+  const services = ports.map(([port, ok]) => `<div class="health-item"><div class="h-label">${portNames[port] || '本地服务'}</div><div class="h-value" style="color:${ok?'var(--green)':'var(--muted)'}">${ok?'● 在线':'○ 未运行'}</div><div class="h-sub">${portSubs[port] || ('127.0.0.1:' + port)}</div></div>`).join('');
+  setHtmlIfChanged(document.getElementById('serviceGrid'), services);
+  const health = await fetchJSON('/health');
+  const log = health && health.checks && health.checks.log || {};
+  setTextIfChanged(document.getElementById('activityMessages'), String((health && health.checks && health.checks.session && health.checks.session.message_count) || 0));
+  setTextIfChanged(document.getElementById('activityErrors'), log.errors_today == null ? '--' : String(log.errors_today));
+  setTextIfChanged(document.getElementById('activityLogs'), log.size_kb == null ? '--' : log.size_kb + ' KB');
+  setTextIfChanged(document.getElementById('activityLast'), log.last_message_time ? log.last_message_time.slice(11, 19) : '--');
+  setTextIfChanged(document.getElementById('activityBadge'), log.errors_today > 0 ? '需要关注' : '运行平稳');
+  setTextIfChanged(document.getElementById('activityHint'), log.name ? `当前日志：${log.name} · 最后消息：${log.last_message_time || '暂无'}` : '今天还没有桥接日志');
+}
+
+async function refreshDeskmon() {
+  const data = await fetchJSON('/deskmon');
+  if (!data || data.ok === false) {
+    setTextIfChanged(document.getElementById('deskmonBadge'), '不可用');
+    return;
+  }
+  const monitor = data.monitor && data.monitor.alive;
+  const controller = data.controller && data.controller.alive;
+  setTextIfChanged(document.getElementById('deskmonBadge'), monitor ? '监控中' : '未监控');
+  setTextIfChanged(document.getElementById('deskmonMonitor'), monitor ? '运行中' : '已停止');
+  setTextIfChanged(document.getElementById('deskmonController'), controller ? '运行中' : '已停止');
+  setTextIfChanged(document.getElementById('deskmonRisk'), data.risk ? data.risk.label : '正常');
+  setTextIfChanged(document.getElementById('deskmonEvents'), String(data.event_count || 0));
+  setTextIfChanged(document.getElementById('deskmonUpdated'), '刚刚更新');
+  const storage = (data.storage || []).map(x => `${x.name} ${x.used_text}/${x.limit_text}`).join('　');
+  setTextIfChanged(document.getElementById('deskmonStorage'), `${storage}　·　磁盘可用 ${data.disk_free_text || '--'}`);
+  const list = (data.events || []).slice(0, 8).map(e => `<div style="padding:4px 0;border-bottom:1px solid var(--border)"><span style="color:var(--muted)">${escapeHtml(e.time || '')}</span>　<b>${escapeHtml(e.kind || '')}</b>　${escapeHtml(e.summary || '')}</div>`).join('');
+  setHtmlIfChanged(document.getElementById('deskmonEventsList'), list || '<span style="color:var(--muted)">暂无近24小时事件</span>');
+  const shot = document.getElementById('deskmonShot');
+  if (data.latest_shot) { shot.src = '/api/deskmon/latest-shot?t=' + Date.now(); shot.style.display = 'block'; }
+  else { shot.style.display = 'none'; }
+}
+
+async function deskmonAction(action) {
+  if (['stop', 'cleanup'].includes(action) && !confirm('确认执行桌面安全监控操作：' + action + '？')) return;
+  try {
+    const response = await fetch('/api/deskmon/action', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action}) });
+    const data = await response.json();
+    if (!response.ok || data.ok === false) throw new Error(data.error || data.message || '操作失败');
+    alert(data.message || '操作完成');
+    setTimeout(refreshDeskmon, 1000);
+  } catch (e) { alert('桌面监控操作失败：' + e.message); }
+}
+
+async function fetchText(path) {
+  try {
+    const res = await fetch(`${API}${path}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch { return null; }
+}
+
+function formatTime(ts) {
+  if (!ts) return '--';
+  var d = new Date(ts);
+  var mm = String(d.getMonth() + 1).padStart(2, '0');
+  var dd = String(d.getDate()).padStart(2, '0');
+  var hh = String(d.getHours()).padStart(2, '0');
+  var min = String(d.getMinutes()).padStart(2, '0');
+  return mm + '-' + dd + ' ' + hh + ':' + min;
+}
+
+function uptimeStr(seconds) {
+  if (!seconds && seconds !== 0) return '--';
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds/60)}m ${seconds%60}s`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return `${h}h ${m}m`;
+}
+
+function diskClass(pct) {
+  if (pct > 90) return 'crit';
+  if (pct > 75) return 'warn';
+  return 'ok';
+}
+
+// === 状态词中文化（后端返回英文枚举，界面一律显示中文）===
+var HEALTH_STATUS_ZH = {
+  healthy: '运行正常',
+  degraded: '部分异常',
+  down: '服务已停止',
+  unknown: '状态未知'
+};
+var SESSION_STATE_ZH = {
+  processing: '处理中',
+  idle: '空闲',
+  unknown: '未知',
+  error: '异常',
+  stopped: '已停止',
+  waiting: '等待中'
+};
+function zhHealth(s) { return HEALTH_STATUS_ZH[s] || '状态未知'; }
+function zhState(s) { return s ? (SESSION_STATE_ZH[s] || s) : '未知'; }
+
+// === 存储空间（原健康监控，只保留磁盘用量）===
+async function refreshHealth() {
+  const health = await fetchJSON('/health');
+  if (!health) return;
+  const c = health.checks || {};
+  const badge = document.getElementById('healthBadge');
+  const grid = document.getElementById('healthGrid');
+  if (!grid) return;
+  const disks = c.disks || [];
+  let worst = 0;
+  let html = '';
+  disks.forEach(dk => {
+    worst = Math.max(worst, Number(dk.percent) || 0);
+    html += `<div class="health-item">
+      <div class="h-label">💾 ${escapeHtml(dk.mount)} 盘</div>
+      <div class="h-value" style="color:${dk.percent>90?'var(--red)':dk.percent>75?'var(--orange)':'var(--green)'}">${dk.free_gb} GB 可用</div>
+      <div class="h-sub">已用 ${dk.used_gb} / ${dk.total_gb} GB · ${dk.percent}%</div>
+      <div class="disk-bar"><div class="disk-bar-fill ${diskClass(dk.percent)}" style="width:${dk.percent}%"></div></div>
+    </div>`;
+  });
+  if (badge) {
+    if (!disks.length) { setTextIfChanged(badge, '读取失败'); }
+    else {
+      const txt = worst > 90 ? '空间告急' : worst > 75 ? '空间偏紧' : '空间充足';
+      setTextIfChanged(badge, txt);
+      badge.className = 'badge ' + (worst > 90 ? 'down' : worst > 75 ? 'degraded' : 'healthy');
+    }
+  }
+  // 交接日志明细仍然更新（日志卡片默认隐藏，保留逻辑不影响）
+  const ho = c.handoff;
+  const hl = document.getElementById('handoffLines');
+  if (hl) {
+    const atBottom = hl.scrollHeight - hl.scrollTop - hl.clientHeight < 30;
+    hl.textContent = (ho && ho.last_lines && ho.last_lines.length)
+      ? ho.last_lines.join('\n')
+      : '（暂无交接记录）';
+    if (atBottom) hl.scrollTop = hl.scrollHeight;
+  }
+  setHtmlIfChanged(grid, html);
+}
+
+// === LOG VIEWER ===
+var logAutoRefreshTimer = null;
+
+function toggleLogAutoRefresh() {
+  var checked = document.getElementById('logAutoRefresh').checked;
+  if (checked) {
+    if (logAutoRefreshTimer) { clearInterval(logAutoRefreshTimer); logAutoRefreshTimer = null; }
+    logAutoRefreshTimer = setInterval(loadLog, 2000);
+    loadLog();
+  } else {
+    if (logAutoRefreshTimer) { clearInterval(logAutoRefreshTimer); logAutoRefreshTimer = null; }
+  }
+}
+
+var currentLogName = null;
+
+async function loadLogs() {
+  const logs = await fetchJSON('/logs');
+  const select = document.getElementById('logSelect');
+  select.innerHTML = '<option value="">-- 选择日志 --</option>';
+  if (logs && logs.length) {
+    logs.forEach(l => {
+      const opt = document.createElement('option');
+      opt.value = l.name;
+      opt.textContent = `${l.name}  (${l.size_kb}KB, ${l.lines||'?'} 行)`;
+      select.appendChild(opt);
+    });
+  } else {
+    select.innerHTML = '<option value="">无日志文件</option>';
+  }
+  // 自动选中最新日志（列表首项），无需手动点
+  if (logs && logs.length) {
+    var keep = currentLogName && logs.some(function(l) { return l.name === currentLogName; });
+    select.value = keep ? currentLogName : logs[0].name;
+    currentLogName = select.value;
+    loadLog();
+  }
+}
+
+async function loadLog() {
+  const filename = document.getElementById('logSelect').value;
+  currentLogName = filename;
+  if (!filename) { document.getElementById('logContent').textContent = ''; return; }
+  const search = document.getElementById('logSearch').value || undefined;
+  const data = await fetchJSON(`/logs/${encodeURIComponent(filename)}?lines=500${search ? '&search='+encodeURIComponent(search) : ''}`);
+  const el = document.getElementById('logContent');
+  const info = document.getElementById('logInfo');
+  if (data && data.content) {
+    // 用户手动往上翻看历史时不强制滚到底部
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.textContent = data.content;
+    if (atBottom) el.scrollTop = el.scrollHeight;
+    info.textContent = `显示 ${data.shown_lines} / ${data.total_lines} 行` + (logAutoRefreshTimer ? ' · 实时' : '');
+  } else if (data && data.error) {
+    el.textContent = '错误: ' + data.error;
+    info.textContent = '错误';
+  } else {
+    el.textContent = '';
+    info.textContent = '--';
+  }
+}
+
+function timeAgoStr(iso) {
+  if (!iso) return '--';
+  return formatTime(new Date(iso).getTime());
+}
+
+async function refresh() {
+  refreshCount++;
+  document.getElementById('refreshCount').textContent = refreshCount;
+  document.getElementById('lastUpdate').textContent = new Date().toLocaleTimeString('zh-CN');
+
+  // 1. Stream output
+  const streamText = await fetchText('/stream');
+  const streamEl = document.getElementById('streamContent');
+  const badgeEl = document.getElementById('streamBadge');
+  const dotEl = document.getElementById('statusDot');
+  const charsEl = document.getElementById('streamChars');
+
+  if (streamText) {
+    const isProcessing = streamText.includes('🟢 处理中');
+    const isDone = streamText.includes('✅ 已完成');
+
+    if (isProcessing) {
+      dotEl.className = 'status-dot processing';
+      badgeEl.textContent = '生成中...';
+      badgeEl.style.background = 'rgba(63,185,80,0.2)';
+      badgeEl.style.color = '#3fb950';
+      const lines = streamText.split('\n');
+      const headerEnd = lines.findIndex(l => l === '') + 1;
+      const content = lines.slice(headerEnd).join('\n');
+      if (setTextIfChanged(streamEl, content || '(等待输出...)')) {
+        // 只在用户没手动往上翻时才自动滚到底
+        if (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight < 40) {
+          streamEl.scrollTop = streamEl.scrollHeight;
+        }
+      }
+    } else if (isDone) {
+      dotEl.className = 'status-dot idle';
+      badgeEl.textContent = '已完成';
+      badgeEl.style.background = 'rgba(88,166,255,0.15)';
+      badgeEl.style.color = '#58a6ff';
+      const lines = streamText.split('\n');
+      const headerEnd = lines.findIndex(l => l === '') + 1;
+      const content = lines.slice(headerEnd).join('\n');
+      setTextIfChanged(streamEl, content);
+    } else {
+      dotEl.className = 'status-dot idle';
+      badgeEl.textContent = '空闲';
+      badgeEl.style.background = 'var(--border)';
+      badgeEl.style.color = 'var(--muted)';
+      setTextIfChanged(streamEl, streamText.includes('等待') ? '' : streamText);
+    }
+    setTextIfChanged(charsEl, streamText.replace(/[^一-鿿\w]/g, '').length);
+  } else {
+    dotEl.className = 'status-dot error';
+    badgeEl.textContent = '离线';
+    setTextIfChanged(charsEl, '0');
+    setTextIfChanged(document.getElementById('connectionState'), '● 连接失败');
+  }
+
+  // 2. Session data
+  const session = await fetchJSON('/session');
+  if (session) {
+    const stEl = document.getElementById('sessionState');
+    setTextIfChanged(stEl, zhState(session.state));
+    stEl.className = 'value ' + (session.state === 'processing' ? 'green' : 'blue');
+
+    const history = session.chatHistory || [];
+    if (typeof session._archiveTotal === 'number') archiveTotal = session._archiveTotal;
+
+    // 合并永久归档 + 当前会话，历史不再被 100 条上限截断
+    const merged = mergeHistory(archiveHistory, history);
+    if (JSON.stringify(merged) !== JSON.stringify(allChatHistory)) {
+      allChatHistory = merged;
+      renderChatPage();
+    }
+    // 显示合并后的真实总数（而不是被截断的 100）
+    setTextIfChanged(document.getElementById('historyCount'), allChatHistory.length);
+    updateArchiveBadge();
+  }
+
+  // 3. Daemon status
+  const daemon = await fetchJSON('/daemon');
+  const dmEl = document.getElementById('daemonStatus');
+  const cnEl = document.getElementById('connectionState');
+  if (daemon && daemon.running) {
+    setTextIfChanged(dmEl, '运行中');
+    dmEl.className = 'value green';
+    setTextIfChanged(cnEl, '● 已连接');
+    cnEl.style.color = 'var(--green)';
+  } else if (daemon) {
+    setTextIfChanged(dmEl, '已停止');
+    dmEl.className = 'value';
+    dmEl.style.color = 'var(--red)';
+  } else {
+    setTextIfChanged(dmEl, '--');
+  }
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+// Init
+refreshArchive();
+loadLogs();
+refresh();
+refreshHealth();
+loadTheme();
+refreshSystem();
+refreshDeskmon();
+// 运行日志默认开启实时
+var lar = document.getElementById('logAutoRefresh');
+if (lar) { lar.checked = true; toggleLogAutoRefresh(); }
+// Quick refresh: 1s for stream/session/daemon
+setInterval(refresh, 1000);
+// Slow refresh: 5s for health（含交接日志）
+setInterval(refreshHealth, 5000);
+setInterval(refreshSystem, 5000);
+setInterval(refreshDeskmon, 5000);
+// 永久对话归档: 10s
+setInterval(refreshArchive, 10000);
+// Log list refresh: 30s
+setInterval(loadLogs, 30000);
+
+// === PROJECT TRACKER ===
+var currentOptimizeProject = null;
+var STATUS_LABELS = { completed: '已完成', in_progress: '进行中', pending: '待完成' };
+
+function formatKT(n) { return n >= 1000 ? (n/1000).toFixed(1)+'K' : String(n); }
+function projectDate(value) {
+  if (!value) return '--';
+  var d = new Date(value);
+  return isNaN(d.getTime()) ? String(value).slice(0,10) : d.toLocaleDateString('zh-CN');
+}
+
+function openOptimize(proj) {
+  currentOptimizeProject = proj;
+  document.getElementById('optimizeContext').innerHTML =
+    '<strong>项目：</strong>'+escapeHtml(proj.name||'未命名')+'<br>'+
+    '<strong>项目路径：</strong>'+escapeHtml(proj.path||'未记录')+'<br>'+
+    '<strong>最后修改：</strong>'+projectDate(proj.updated||proj.modified)+'<br>'+
+    '<strong>原始需求：</strong>'+escapeHtml(proj.lastPrompt||'无')+'<br>'+
+    '<strong>上次做到：</strong>'+escapeHtml(proj.description||'请先检查项目状态');
+  document.getElementById('optimizeInput').value = '';
+  document.getElementById('optimizeOverlay').classList.add('active');
+  document.getElementById('optimizeInput').focus();
+}
+
+function closeOptimize() {
+  document.getElementById('optimizeOverlay').classList.remove('active');
+  currentOptimizeProject = null;
+}
+
+function buildOptimizePrompt() {
+  var proj = currentOptimizeProject;
+  var input = document.getElementById('optimizeInput').value.trim();
+  if (!proj || !input) return null;
+  return [
+    '继续优化已完成项目：'+proj.name,
+    '',
+    '原始需求：'+proj.lastPrompt,
+    '上次完成内容：'+proj.description,
+    '项目真实路径：'+(proj.path||'请先从本地项目目录定位'),
+    '',
+    '新的优化需求：'+input,
+    '',
+    '请基于以上信息，在原项目基础上继续优化改进。先确认现有代码状态，再实施修改。'
+  ].join('\n');
+}
+
+function generateOptimizePrompt() {
+  var prompt = buildOptimizePrompt();
+  if (!prompt) { alert('请先输入优化需求'); return; }
+  navigator.clipboard.writeText(prompt).then(function() {
+    var btn = event.target;
+    btn.textContent = '✅ 已复制！去微信粘贴';
+    btn.style.background = 'var(--green)';
+    setTimeout(function() { btn.textContent = '📋 复制提示词'; btn.style.background = 'var(--green)'; }, 2500);
+  }).catch(function() { alert('提示词:\n\n' + prompt); });
+}
+
+function pushToWechat() {
+  var prompt = buildOptimizePrompt();
+  if (!prompt) { alert('请先输入优化需求'); return; }
+  fetch('/api/optimize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: currentOptimizeProject.name, prompt: prompt })
+  }).then(function(r) { return r.json(); }).then(function(data) {
+    var btn = event.target;
+    if (data && data.ok) {
+      btn.textContent = '✅ 已推送！微信找我';
+      btn.style.background = 'var(--green)';
+      setTimeout(function() { btn.textContent = '💬 推送到微信'; btn.style.background = 'var(--blue)'; closeOptimize(); }, 2000);
+    } else {
+      navigator.clipboard.writeText(prompt);
+      btn.textContent = '已复制（推送失败）';
+      btn.style.background = 'var(--orange)';
+      setTimeout(function() { btn.textContent = '💬 推送到微信'; btn.style.background = 'var(--blue)'; }, 2500);
+    }
+  }).catch(function() {
+    navigator.clipboard.writeText(prompt);
+    var btn = event.target;
+    btn.textContent = '已复制（离线模式）';
+    btn.style.background = 'var(--orange)';
+    setTimeout(function() { btn.textContent = '💬 推送到微信'; btn.style.background = 'var(--blue)'; }, 2500);
+  });
+}
+
+function escapeProjJson(obj) { return encodeURIComponent(JSON.stringify(obj)); }
+function decodeProjJson(value) { return JSON.parse(decodeURIComponent(value)); }
+function openOptimizeEncoded(value) { openOptimize(decodeProjJson(value)); }
+function continueExistingEncoded(value) { continueExisting(JSON.stringify(decodeProjJson(value))); }
+function registerLocalProjectEncoded(value) { registerLocalProject(JSON.stringify(decodeProjJson(value))); }
+
+var lastProjectsSig = '';
+var projectFailStreak = 0;
+var projectHasRendered = false;
+
+// 项目数据里可能有历史遗留的英文条目，这里按 id / 原名兜底翻成中文，
+// 即使 projects.json 被其他程序改回英文，界面上看到的仍是中文。
+var PROJECT_ZH = {
+  'proj-001': { name: '桥接交接修复', description: '修复 logon-handoff.ps1 脚本', lastPrompt: '修复桥接掉线问题' },
+  'proj-002': { name: '仪表盘日志查看器', description: '日志选择 + 关键词搜索 + 自动刷新', lastPrompt: '为仪表盘增加日志查看器' },
+  'proj-003': { name: '对话弹窗与搜索', description: '点击查看全文 + 关键词搜索', lastPrompt: '增加对话详情弹窗和搜索' },
+  'proj-004': { name: '项目管理面板', description: 'Token 排行 + 状态标记 + 继续/优化', lastPrompt: '为仪表盘增加项目管理' },
+  'Bridge Handoff Fix': { name: '桥接交接修复', description: '修复 logon-handoff.ps1 脚本', lastPrompt: '修复桥接掉线问题' },
+  'Dashboard Log Viewer': { name: '仪表盘日志查看器', description: '日志选择 + 关键词搜索 + 自动刷新', lastPrompt: '为仪表盘增加日志查看器' },
+  'Chat Modal + Search': { name: '对话弹窗与搜索', description: '点击查看全文 + 关键词搜索', lastPrompt: '增加对话详情弹窗和搜索' },
+  'Project Tracker': { name: '项目管理面板', description: 'Token 排行 + 状态标记 + 继续/优化', lastPrompt: '为仪表盘增加项目管理' }
+};
+
+function localizeProject(p) {
+  var zh = PROJECT_ZH[p.id] || PROJECT_ZH[String(p.name || '').trim()];
+  if (!zh) return p;
+  var out = {};
+  for (var k in p) { if (Object.prototype.hasOwnProperty.call(p, k)) out[k] = p[k]; }
+  if (zh.name) out.name = zh.name;
+  if (zh.description) out.description = zh.description;
+  if (zh.lastPrompt) out.lastPrompt = zh.lastPrompt;
+  return out;
+}
+
+function updateProjectsUpdatedAt(prefix) {
+  var el = document.getElementById('projectUpdated');
+  if (el) el.textContent = (prefix || '最后更新 ') + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function updateProjectsBadge(text, cls) {
+  var el = document.getElementById('projectSummary');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'badge' + (cls ? ' ' + cls : '');
+}
+
+async function refreshProjects(force) {
+  var data = await fetchJSON('/projects');
+  var tbody0 = document.getElementById('projectTableBody');
+
+  // 读不到数据：先静默重试几次，绝不清空已有表格（以前直接刷错误行，页面就一闪一闪）
+  if (!data || data.ok === false || !Array.isArray(data.projects)) {
+    projectFailStreak++;
+    if (projectFailStreak <= 3) {
+      updateProjectsUpdatedAt('读取中 ');
+      setTimeout(function () { refreshProjects(force); }, 300 * projectFailStreak);
+      return;
+    }
+    if (!projectHasRendered) {
+      var missing = data && data.reason === 'missing';
+      if (tbody0) {
+        tbody0.innerHTML = '<tr><td colspan="6" style="text-align:center;color:' +
+          (missing ? 'var(--muted)' : 'var(--orange)') + ';">' +
+          (missing ? '还没有项目记录（projects.json 尚未生成）'
+                   : '项目数据暂时读不到，正在自动重试…（不用手动刷新）') + '</td></tr>';
+      }
+      updateProjectsBadge(missing ? '暂无项目' : '读取中…');
+      updateProjectsUpdatedAt(missing ? '-- ' : '重试中 ');
+    } else {
+      // 有过成功数据就继续显示，只在小字上提示，不影响观感
+      updateProjectsUpdatedAt('⚠ 读取异常，重试中 ');
+    }
+    return;
+  }
+
+  projectFailStreak = 0;
+  var projects = data.projects.map(localizeProject);
+  var localProjects = Array.isArray(data.localProjects) ? data.localProjects : [];
+  // 数据没变化就不重绘表格，避免每秒无意义重排导致页面上下跳动
+  var sig = JSON.stringify(projects) + '|' + JSON.stringify(localProjects) + '|' + data.totalTokens;
+  if (!force && sig === lastProjectsSig) { updateProjectsUpdatedAt(); return; }
+  lastProjectsSig = sig;
+  projectHasRendered = true;
+
+  if (!projects.length) {
+    if (tbody0) tbody0.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">暂无项目</td></tr>';
+    updateProjectsBadge('0 个项目');
+    updateProjectsUpdatedAt();
+    return;
+  }
+  var maxTokens = Math.max.apply(null, projects.map(function(p){return p.tokens || 0;}).concat([1]));
+  var completed = projects.filter(function(p){return p.status==='completed';}).length;
+  var inprog = projects.filter(function(p){return p.status==='in_progress';}).length;
+  var pending = projects.filter(function(p){return p.status==='pending';}).length;
+
+  // Summary
+  updateProjectsBadge('总览 '+localProjects.length+' 个本地项目 · 已追踪 '+projects.length+' 个');
+  document.getElementById('projectStats').innerHTML =
+    '<div class="stat"><div class="value green">'+completed+'</div><div class="label">已完成</div></div>'+
+    '<div class="stat"><div class="value blue">'+inprog+'</div><div class="label">进行中</div></div>'+
+    '<div class="stat"><div class="value orange">'+pending+'</div><div class="label">待完成</div></div>'+
+    '<div class="stat"><div class="value" style="color:var(--purple)">'+formatKT(data.totalTokens)+'</div><div class="label">Token 合计</div></div>';
+
+  // Table
+  var tbody = document.getElementById('projectTableBody');
+  tbody.innerHTML = projects.map(function(p, i) {
+    var barWidth = ((p.tokens || 0) / maxTokens * 100).toFixed(0);
+    var canContinue = p.status !== 'completed';
+    var isCompleted = p.status === 'completed';
+    var esc = escapeProjJson(p);
+    return '<tr>'+
+      '<td style="color:var(--muted);text-align:center;width:40px;">#'+(i+1)+'</td>'+
+      '<td style="font-weight:600;">'+escapeHtml(p.name||'未命名')+
+        '<div class="project-date">创建 '+projectDate(p.created)+' · 更新 '+projectDate(p.updated)+'</div></td>'+
+      '<td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="'+escapeHtml(p.description||'')+'">'+escapeHtml(p.description||'')+'</td>'+
+      '<td style="width:130px;"><div class="token-bar-wrap"><div class="token-bar-bg"><div class="token-bar-fill" style="width:'+barWidth+'%"></div></div><span class="token-num">'+formatKT(p.tokens||0)+'</span></div></td>'+
+      '<td style="width:120px;"><select class="project-status-select" onchange="updateProjectStatus(\''+String(p.id||'').replace(/'/g,"\\'")+'\',this.value)">'+
+        ['in_progress','pending','paused','completed'].map(function(s){return '<option value="'+s+'" '+(p.status===s?'selected':'')+'>'+STATUS_LABELS[s]+'</option>';}).join('')+
+      '</select></td>'+
+      '<td style="width:180px;display:flex;gap:6px;flex-wrap:wrap;">'+
+        (canContinue
+          ? '<button class="btn-sm btn-continue" onclick=\'continueExistingEncoded("'+esc+'")\'>▶ 继续</button>'
+          : '<button class="btn-sm btn-continue" disabled>✅ 已完成</button>')+
+        '<button class="btn-sm btn-optimize" onclick=\'openOptimizeEncoded("'+esc+'")\'>⚡ 优化</button>'+
+      '</td>'+
+    '</tr>';
+  }).join('');
+  var localEl = document.getElementById('localProjectList');
+  var localCount = document.getElementById('localProjectCount');
+  var trackedPaths = {};
+  projects.forEach(function(p) { if (p.path) trackedPaths[String(p.path).toLowerCase()] = true; });
+  if (localCount) localCount.textContent = localProjects.length + ' 个目录';
+  if (localEl) {
+    localEl.innerHTML = localProjects.length ? localProjects.map(function(lp) {
+      var tracked = !!trackedPaths[String(lp.path).toLowerCase()];
+      return '<div class="project-local-item"><div style="min-width:0;">'+
+        '<div class="project-local-name" title="'+escapeHtml(lp.name)+'">📁 '+escapeHtml(lp.name)+'</div>'+
+        '<div class="project-local-purpose">'+escapeHtml(lp.purpose||'本地项目目录')+'</div>'+ 
+        '<div class="project-date">创建 '+projectDate(lp.created)+' · 最后修改 '+projectDate(lp.modified)+'</div>'+ 
+        '<div class="project-local-path" title="'+escapeHtml(lp.path)+'">'+escapeHtml(lp.path)+'</div>'+
+        '</div>'+(tracked ? '<span class="status-badge status-in_progress">已追踪</span>' :
+          '<button class="btn-sm btn-continue" title="只加入电脑管家索引，不修改真实项目文件" onclick=\'registerLocalProjectEncoded("'+escapeProjJson(lp)+'")\'>＋ 加入追踪</button>')+
+        '</div>';
+    }).join('') : '<div style="color:var(--muted);font-size:12px;">没有发现可加入追踪的项目目录。</div>';
+  }
+  updateProjectsUpdatedAt(data.stale ? '缓存数据 · ' : undefined);
+}
+
+function continueExisting(projStr) {
+  try {
+    var proj = JSON.parse(projStr);
+    var prompt = '继续项目：'+proj.name+'\n\n项目路径：'+(proj.path||'未记录')+'\n上次做到：'+(proj.description||'请先读取项目状态')+'\n上次提示：'+(proj.lastPrompt||'无')+'\n\n请先检查真实文件、进程和日志，再继续完成未完成工作。不要只汇报计划，完成一批后自动进入下一批；遇到登录、Cookie、持续网络故障、空间不足或删除风险才暂停。';
+    fetch('/api/projects/continue', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({project:proj.name, prompt:prompt})})
+      .then(function(r){return r.json();}).then(function(data){
+        if (data && data.ok) { alert('已进入桥接任务队列，Claude 会按顺序执行：\n'+proj.name); }
+        else { alert('提交失败：'+(data&&data.error||'未知错误')); }
+      }).catch(function(){ alert('仪表盘离线，任务没有提交成功。'); });
+  } catch(e) {}
+}
+
+function registerLocalProject(itemStr) {
+  try {
+    var item = JSON.parse(itemStr);
+    fetch('/api/projects/register', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(item)})
+      .then(function(r){return r.json();}).then(function(data){
+        if (data && data.ok) { refreshProjects(true); alert(data.created ? '已加入项目追踪：'+item.name : '这个项目已经在追踪列表中。'); }
+        else alert('加入失败：'+(data&&data.error||'未知错误'));
+      }).catch(function(){ alert('仪表盘离线，未能加入追踪。'); });
+  } catch(e) { alert('项目路径数据无效'); }
+}
+
+function updateProjectStatus(id, status) {
+  fetch('/api/projects/status', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:id,status:status})})
+    .then(function(r){return r.json();}).then(function(data){
+      if (!data || !data.ok) alert('状态更新失败：'+(data&&data.error||'未知错误'));
+      else refreshProjects(true);
+    }).catch(function(){ alert('仪表盘离线，状态没有更新。'); });
+}
+
+// ===== 链接入库 Obsidian =====
+function submitLinks() {
+  var el = document.getElementById('ingestInput');
+  var status = document.getElementById('ingestStatus');
+  var btn = document.getElementById('ingestBtn');
+  var text = (el.value || '').trim();
+  if (!text) { alert('请先把链接粘进来'); return; }
+  btn.disabled = true; status.style.color = 'var(--muted)'; status.textContent = '提交中...';
+  fetch('/api/links/ingest', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({links: text})})
+    .then(function(r){ return r.json(); })
+    .then(function(data){
+      btn.disabled = false;
+      if (data && data.ok) {
+        el.value = '';
+        status.style.color = 'var(--green)';
+        status.textContent = '✅ 已进入桥接队列，处理结果会通过微信发你';
+        setTimeout(function(){ status.textContent = ''; }, 8000);
+      } else {
+        status.style.color = 'var(--orange)';
+        status.textContent = '提交失败：' + ((data && data.error) || '未知错误');
+      }
+    })
+    .catch(function(){
+      btn.disabled = false;
+      status.style.color = 'var(--orange)';
+      status.textContent = '仪表盘离线，提交失败';
+    });
+}
+
+// ===== 大模型 API 密钥卡片 =====
+var modelConfigCache = [];
+var modelConfigActive = '';
+
+function escapeAttr(text) {
+  return String(text == null ? '' : text).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function mcGlobalStatus(msg, ok) {
+  var el = document.getElementById('modelConfigStatus');
+  if (!el) return;
+  el.style.color = ok === true ? 'var(--green)' : (ok === false ? 'var(--orange)' : 'var(--muted)');
+  el.textContent = msg;
+}
+
+function modelRowHtml(p, activeId) {
+  var isActive = p.id === activeId;
+  var badge = isActive
+    ? '<span class="badge healthy" id="mcBadge-' + escapeAttr(p.id) + '">当前启用</span>'
+    : '<span class="badge" id="mcBadge-' + escapeAttr(p.id) + '" style="display:none"></span>';
+  var keyPlaceholder = p.apiKeySet ? ('已保存：' + p.apiKeyMasked + '（留空则保持不变）') : '粘贴 API Key';
+  return '' +
+    '<div class="mc-row" data-id="' + escapeAttr(p.id) + '">' +
+      '<div class="mc-row-head"><span class="mc-name">' + escapeHtml(p.name) + '</span>' + badge + '</div>' +
+      '<div class="mc-grid">' +
+        '<label class="mc-field">Base URL<input class="mc-input" id="mcBase-' + escapeAttr(p.id) + '" value="' + escapeAttr(p.baseUrl) + '"></label>' +
+        '<label class="mc-field">模型名<input class="mc-input" id="mcModel-' + escapeAttr(p.id) + '" value="' + escapeAttr(p.model) + '"></label>' +
+        '<label class="mc-field" style="grid-column:1 / -1;">API Key<input class="mc-input" id="mcKey-' + escapeAttr(p.id) + '" type="password" autocomplete="off" placeholder="' + escapeAttr(keyPlaceholder) + '"></label>' +
+      '</div>' +
+      '<div class="mc-actions">' +
+        '<button class="btn-sm btn-continue" onclick="saveModelProvider(\'' + escapeAttr(p.id) + '\')">💾 保存</button>' +
+        '<button class="btn-sm" onclick="testModelProvider(\'' + escapeAttr(p.id) + '\')">🔌 测试连通性</button>' +
+        '<button class="btn-sm" style="background:var(--green);color:#fff;" onclick="activateModelProvider(\'' + escapeAttr(p.id) + '\')">✅ 启用</button>' +
+        '<button class="btn-sm mc-btn-gray" onclick="deleteModelProvider(\'' + escapeAttr(p.id) + '\')">🗑 删除</button>' +
+        '<span class="mc-result" id="mcRes-' + escapeAttr(p.id) + '"></span>' +
+      '</div>' +
+    '</div>';
+}
+
+async function refreshModelConfig() {
+  try {
+    var res = await fetch('/api/model-config', { cache: 'no-store' });
+    var data = await res.json();
+    if (!data || !data.ok) {
+      setTextIfChanged(document.getElementById('modelConfigBadge'), '读取失败');
+      return;
+    }
+    modelConfigCache = data.providers || [];
+    modelConfigActive = data.activeId || '';
+    var list = document.getElementById('modelConfigList');
+    if (list) {
+      setHtmlIfChanged(list, modelConfigCache.map(function(p) { return modelRowHtml(p, modelConfigActive); }).join('') || '<div style="color:var(--muted);font-size:12px;">还没有供应商</div>');
+    }
+    setTextIfChanged(document.getElementById('modelConfigBadge'), modelConfigCache.length + ' 家');
+  } catch (e) {
+    setTextIfChanged(document.getElementById('modelConfigBadge'), '离线');
+  }
+}
+
+function mcField(id, keyId) {
+  var el = document.getElementById(id);
+  return el ? String(el.value || '').trim() : '';
+}
+
+function mcSetRowResult(pid, msg, ok) {
+  var el = document.getElementById('mcRes-' + pid);
+  if (!el) { mcGlobalStatus(msg, ok); return; }
+  el.style.color = ok === true ? 'var(--green)' : (ok === false ? 'var(--orange)' : 'var(--muted)');
+  el.textContent = msg;
+}
+
+function mcPost(path, payload) {
+  return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) })
+    .then(function(r) { return r.json(); });
+}
+
+function saveModelProvider(pid) {
+  var p = modelConfigCache.find(function(x) { return x.id === pid; });
+  if (!p) return;
+  var baseUrl = mcField('mcBase-' + pid);
+  var model = mcField('mcModel-' + pid);
+  var apiKey = mcField('mcKey-' + pid);
+  mcSetRowResult(pid, '保存中...', null);
+  mcPost('/api/model-config/save', { id: pid, name: p.name, baseUrl: baseUrl, model: model, apiKey: apiKey })
+    .then(function(data) {
+      if (data && data.ok) {
+        var keyEl = document.getElementById('mcKey-' + pid);
+        if (keyEl) keyEl.value = '';
+        refreshModelConfig().then(function() { mcSetRowResult(pid, '✅ 已保存', true); });
+      } else {
+        mcSetRowResult(pid, '保存失败：' + ((data && data.error) || '未知错误'), false);
+      }
+    }).catch(function() { mcSetRowResult(pid, '仪表盘离线，保存失败', false); });
+}
+
+function testModelProvider(pid) {
+  var p = modelConfigCache.find(function(x) { return x.id === pid; });
+  if (!p) return;
+  var apiKey = mcField('mcKey-' + pid);
+  mcSetRowResult(pid, '测试中，最长等 30 秒...', null);
+  mcPost('/api/model-config/test', { id: pid, baseUrl: mcField('mcBase-' + pid), model: mcField('mcModel-' + pid), apiKey: apiKey })
+    .then(function(data) {
+      if (data && data.ok) {
+        mcSetRowResult(pid, '✅ 连通 ' + (data.latencyMs || 0) + 'ms' + (data.sample ? '：' + String(data.sample).slice(0, 24) : ''), true);
+      } else {
+        mcSetRowResult(pid, '❌ ' + ((data && data.error) || '测试失败'), false);
+      }
+    }).catch(function() { mcSetRowResult(pid, '仪表盘离线，测试失败', false); });
+}
+
+function activateModelProvider(pid) {
+  var p = modelConfigCache.find(function(x) { return x.id === pid; });
+  if (!p) return;
+  if (!confirm('确定启用「' + p.name + '」吗？\n\n会立即改写 Claude Code 配置（settings.json、环境变量、模型切换器，改前自动备份），然后需要重启微信桥接才生效。')) return;
+  mcSetRowResult(pid, '启用中...', null);
+  mcPost('/api/model-config/activate', { id: pid })
+    .then(function(data) {
+      if (data && data.ok) {
+        mcSetRowResult(pid, '✅ 已启用：' + (data.label || '') + '，' + (data.hint || '请重启微信桥接'), true);
+        refreshModelConfig().then(function() { mcSetRowResult(pid, '✅ 已启用：' + (data.label || '') + '，' + (data.hint || '请重启微信桥接'), true); });
+      } else {
+        mcSetRowResult(pid, '启用失败：' + ((data && data.error) || '未知错误'), false);
+      }
+    }).catch(function() { mcSetRowResult(pid, '仪表盘离线，启用失败', false); });
+}
+
+function deleteModelProvider(pid) {
+  var p = modelConfigCache.find(function(x) { return x.id === pid; });
+  if (!p) return;
+  if (!confirm('确定删除供应商「' + p.name + '」吗？\n\n只会删除这里保存的配置，不会改动当前 Claude Code 正在使用的配置。')) return;
+  mcPost('/api/model-config/delete', { id: pid })
+    .then(function(data) {
+      if (data && data.ok) { mcGlobalStatus('已删除：' + p.name, true); refreshModelConfig(); }
+      else mcGlobalStatus('删除失败：' + ((data && data.error) || '未知错误'), false);
+    }).catch(function() { mcGlobalStatus('仪表盘离线，删除失败', false); });
+}
+
+function addModelProvider() {
+  var name = mcField('mcNewName');
+  var baseUrl = mcField('mcNewBase');
+  var model = mcField('mcNewModel');
+  var apiKey = mcField('mcNewKey');
+  if (!name || !baseUrl || !model) { mcGlobalStatus('名称 / Base URL / 模型名 都不能为空', false); return; }
+  mcGlobalStatus('保存中...', null);
+  mcPost('/api/model-config/save', { name: name, baseUrl: baseUrl, model: model, apiKey: apiKey })
+    .then(function(data) {
+      if (data && data.ok) {
+        ['mcNewName', 'mcNewBase', 'mcNewModel', 'mcNewKey'].forEach(function(id) { var el = document.getElementById(id); if (el) el.value = ''; });
+        mcGlobalStatus('✅ 已添加：' + name, true);
+        refreshModelConfig();
+      } else {
+        mcGlobalStatus('添加失败：' + ((data && data.error) || '未知错误'), false);
+      }
+    }).catch(function() { mcGlobalStatus('仪表盘离线，添加失败', false); });
+}
+
+function restartBridgeFromDashboard() {
+  if (!confirm('确定重启微信桥接吗？\n\n会断线 5~10 秒，正在进行的对话会被中断。')) return;
+  mcGlobalStatus('正在重启微信桥接...', null);
+  mcPost('/api/bridge/restart', {})
+    .then(function(data) {
+      if (data && data.ok) mcGlobalStatus('✅ ' + (data.hint || '正在重启微信桥接'), true);
+      else mcGlobalStatus('重启失败：' + ((data && data.error) || '未知错误'), false);
+    }).catch(function() { mcGlobalStatus('仪表盘离线，重启失败', false); });
+}
+
+refreshModelConfig();
+
+// Init
+refreshProjects(true);
+setInterval(function() { refreshProjects(); }, 10000);
+
+// ===== 板块拖拽排序（顺序存在浏览器本地，刷新/重启后保持）=====
+var blocksEl = document.getElementById('blocks');
+var ORDER_KEY = 'wechat-dashboard.block-order.v1';
+var DEFAULT_ORDER = ['card-health', 'card-system-overview', 'card-services', 'card-activity', 'card-ingest', 'card-model-config', 'card-projects', 'card-deskmon', 'card-status', 'card-stream', 'card-chat'];
+
+function getBlockCards() {
+  if (!blocksEl) return [];
+  return Array.prototype.slice.call(blocksEl.children).filter(function(el) {
+    return el.classList && el.classList.contains('card');
+  });
+}
+
+function applyBlockOrder(order) {
+  if (!blocksEl || !Array.isArray(order) || !order.length) return;
+  var map = {};
+  getBlockCards().forEach(function(c) { if (c.id) map[c.id] = c; });
+  order.forEach(function(id) {
+    if (map[id]) { blocksEl.appendChild(map[id]); delete map[id]; }
+  });
+  // 记录里没有的板块（以后新增的）放到最后，绝不丢失
+  Object.keys(map).forEach(function(id) { blocksEl.appendChild(map[id]); });
+}
+
+function saveBlockOrder() {
+  try {
+    localStorage.setItem(ORDER_KEY, JSON.stringify(getBlockCards().map(function(c) { return c.id; })));
+  } catch (e) {}
+}
+
+function resetLayout() {
+  try { localStorage.removeItem(ORDER_KEY); } catch (e) {}
+  applyBlockOrder(DEFAULT_ORDER);
+}
+
+var blockDrag = null;
+
+function initBlockDrag() {
+  getBlockCards().forEach(function(card) {
+    var handle = card.querySelector('.drag-handle');
+    if (!handle) return;
+    handle.addEventListener('pointerdown', function(e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      blockDrag = { card: card, startY: e.clientY, moved: false };
+    });
+    handle.addEventListener('dragstart', function(e) { e.preventDefault(); });
+  });
+
+  window.addEventListener('pointermove', function(e) {
+    if (!blockDrag) return;
+    if (!blockDrag.moved && Math.abs(e.clientY - blockDrag.startY) < 5) return;
+    if (!blockDrag.moved) {
+      blockDrag.moved = true;
+      blockDrag.card.classList.add('dragging');
+      document.body.classList.add('is-sorting');
+    }
+    // 拖到窗口上下边缘时自动滚动，长页面也能拖到底
+    if (e.clientY < 90) window.scrollBy(0, -14);
+    else if (e.clientY > window.innerHeight - 90) window.scrollBy(0, 14);
+
+    var others = getBlockCards().filter(function(c) { return c !== blockDrag.card; });
+    var target = null;
+    for (var i = 0; i < others.length; i++) {
+      var box = others[i].getBoundingClientRect();
+      if (e.clientY < box.top + box.height / 2) { target = others[i]; break; }
+    }
+    if (target) {
+      if (blockDrag.card.nextElementSibling !== target) blocksEl.insertBefore(blockDrag.card, target);
+    } else if (blocksEl.lastElementChild !== blockDrag.card) {
+      blocksEl.appendChild(blockDrag.card);
+    }
+    e.preventDefault();
+  }, { passive: false });
+
+  function endDrag() {
+    if (!blockDrag) return;
+    var moved = blockDrag.moved;
+    blockDrag.card.classList.remove('dragging');
+    document.body.classList.remove('is-sorting');
+    blockDrag = null;
+    if (moved) saveBlockOrder();
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+  window.addEventListener('blur', endDrag);
+}
+
+// 恢复上次保存的板块顺序
+try {
+  var savedOrder = JSON.parse(localStorage.getItem(ORDER_KEY) || 'null');
+  if (Array.isArray(savedOrder) && savedOrder.length) applyBlockOrder(savedOrder);
+} catch (e) {}
+initBlockDrag();
+
+// ===== 板块自定义：隐藏 / 恢复原始状态 =====
+var HIDDEN_KEY = 'wechat-dashboard.hidden-blocks.v1';
+var BLOCK_NAMES = {
+  'card-health': '💾 存储空间（原健康监控）',
+  'card-system-overview': '📊 系统总览（CPU/内存/运行时间）',
+  'card-services': '🔌 服务与连接',
+  'card-activity': '📈 今日活动摘要',
+  'card-deskmon': '🛡️ 桌面安全监控',
+  'card-ingest': '🔗 链接入库 Obsidian',
+  'card-model-config': '🔑 大模型 API 密钥',
+  'card-projects': '📋 项目管理',
+  'card-status': '📡 实时状态',
+  'card-stream': '🔴 实时生成内容',
+  'card-chat': '💬 完整对话存档'
+};
+
+function getHiddenBlocks() {
+  try {
+    var arr = JSON.parse(localStorage.getItem(HIDDEN_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function saveHiddenBlocks(arr) {
+  try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(arr)); } catch (e) {}
+}
+
+function applyBlockVisibility() {
+  var hidden = getHiddenBlocks();
+  getBlockCards().forEach(function(card) {
+    var isHidden = hidden.indexOf(card.id) >= 0;
+    card.classList.toggle('card-hidden', isHidden);
+    var btn = card.querySelector('.card-hide-btn');
+    if (btn) btn.textContent = isHidden ? '显示' : '隐藏';
+  });
+  // 侧边栏对应项也跟着藏
+  document.querySelectorAll('.side-item[data-target]').forEach(function(a) {
+    a.classList.toggle('side-hidden', hidden.indexOf(a.getAttribute('data-target')) >= 0);
+  });
+  renderCustomizePanel();
+}
+
+function toggleBlockHidden(id, hide) {
+  var hidden = getHiddenBlocks();
+  var idx = hidden.indexOf(id);
+  if (hide && idx < 0) hidden.push(id);
+  if (!hide && idx >= 0) hidden.splice(idx, 1);
+  saveHiddenBlocks(hidden);
+  applyBlockVisibility();
+}
+
+function renderCustomizePanel() {
+  var grid = document.getElementById('customizeGrid');
+  if (!grid) return;
+  var hidden = getHiddenBlocks();
+  var cards = getBlockCards().filter(function(c) { return c.id !== 'card-logs' && c.id !== 'card-handoff'; });
+  grid.innerHTML = cards.map(function(card) {
+    var name = BLOCK_NAMES[card.id] || card.id;
+    var checked = hidden.indexOf(card.id) < 0 ? ' checked' : '';
+    return '<label class="customize-item"><input type="checkbox" data-block="' + card.id + '"' + checked +
+      ' onchange="toggleBlockHidden(this.getAttribute(\'data-block\'), !this.checked)"><span>' + name + '</span></label>';
+  }).join('');
+}
+
+function toggleCustomizePanel() {
+  var p = document.getElementById('customizePanel');
+  if (!p) return;
+  p.classList.toggle('open');
+  var btn = document.getElementById('customizeToggle');
+  if (btn) btn.textContent = p.classList.contains('open') ? '🎛 收起自定义' : '🎛 自定义板块';
+}
+
+function restoreOriginalLayout() {
+  if (!confirm('恢复原始状态？\n\n所有板块都会重新显示，并回到默认顺序。')) return;
+  try { localStorage.removeItem(ORDER_KEY); localStorage.removeItem(HIDDEN_KEY); } catch (e) {}
+  applyBlockOrder(DEFAULT_ORDER);
+  applyBlockVisibility();
+  saveBlockOrder();
+}
+
+// 给每张卡片标题栏加「隐藏」按钮；侧边栏项加 data-target
+(function setupCustomize() {
+  getBlockCards().forEach(function(card) {
+    if (card.id === 'card-logs' || card.id === 'card-handoff') return;
+    var h2 = card.querySelector('h2');
+    if (!h2 || h2.querySelector('.card-hide-btn')) return;
+    var btn = document.createElement('button');
+    btn.className = 'card-hide-btn';
+    btn.title = '隐藏这个板块（可在「自定义板块」里重新勾选）';
+    btn.textContent = '隐藏';
+    btn.onclick = function(e) { e.stopPropagation(); toggleBlockHidden(card.id, true); };
+    h2.appendChild(btn);
+  });
+  document.querySelectorAll('.side-item').forEach(function(a) {
+    var oc = a.getAttribute('onclick') || '';
+    var m = oc.match(/scrollToCard\('([^']+)'\)/);
+    if (m) a.setAttribute('data-target', m[1]);
+  });
+  applyBlockVisibility();
+})();
+</script>
+</body>
+</html>

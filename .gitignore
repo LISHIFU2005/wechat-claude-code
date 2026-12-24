@@ -5,3 +5,11 @@ dist/
 .wechat-claude-code/
 .claude/
 CLAUDE.md
+
+# local dashboard secrets & caches
+model-providers.json
+auth.json
+dashboard/backups/
+*.bak-*
+sandbox/
+
