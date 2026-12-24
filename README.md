@@ -128,6 +128,15 @@ npm run daemon -- logs     # 查看日志
 └── logs/           # 运行日志（每日轮转，保留 30 天）
 ```
 
+
+---
+
+## 使用说明 / Setup Guide（中文、带截图）
+
+一步步安装和配置（含微信桥接、电脑管家、Obsidian 连接、截图）：[docs/使用说明.md](docs/使用说明.md)
+
+> 本项目基于 [Wechat-ggGitHub/wechat-claude-code](https://github.com/Wechat-ggGitHub/wechat-claude-code)（MIT）；本分支 local-fork 新增了 Windows 守护脚本、电脑管家 dashboard、识图回退、对话存档分页等，详见 [docs/使用说明.md](docs/使用说明.md)。
+
 ## License
 
 [MIT](LICENSE)
