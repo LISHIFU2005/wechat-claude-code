@@ -4,7 +4,7 @@
 # 在后台会话中运行，等待用户登录后由 logon-handoff.ps1 接管
 # =============================================================================
 
-$USER_HOME = 'C:\Users\Lenovo'
+$USER_HOME = if ($env:USERPROFILE) { $env:USERPROFILE } else { Join-Path $env:SystemDrive ('Users\' + $env:USERNAME) }
 $LOG_FILE  = Join-Path $USER_HOME 'Documents\ClaudeCode\boot-launch.log'
 
 function Log($msg) {
@@ -14,12 +14,12 @@ function Log($msg) {
 # S4U 任务不会加载用户配置文件，必须显式设置用户环境
 $env:USERPROFILE  = $USER_HOME
 $env:HOME         = $USER_HOME
-$env:USERNAME     = 'Lenovo'
+$env:USERNAME     = $env:USERNAME
 $env:HOMEDRIVE    = 'C:'
-$env:HOMEPATH     = '\Users\Lenovo'
+$env:HOMEPATH     = $USER_HOME.Substring(2)
 $env:APPDATA      = Join-Path $USER_HOME 'AppData\Roaming'
 $env:LOCALAPPDATA = Join-Path $USER_HOME 'AppData\Local'
-$env:PATH = "C:\Users\Lenovo\AppData\Local\Microsoft\WinGet\Links;C:\Program Files\nodejs;C:\Users\Lenovo\.local\bin;" + $env:PATH
+$env:PATH = (Join-Path $USER_HOME "AppData\Local\Microsoft\WinGet\Links") + ";C:\Program Files\nodejs;" + (Join-Path $USER_HOME ".local\bin") + ";" + $env:PATH
 
 Log "boot-launch start; whoami=$(whoami); USERPROFILE=$env:USERPROFILE; node=$((Get-Command node -ErrorAction SilentlyContinue).Source)"
 
